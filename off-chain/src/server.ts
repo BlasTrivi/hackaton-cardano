@@ -117,11 +117,23 @@ function positionJson(p: Position) {
   };
 }
 
-type WalletBody = { changeAddress: string; utxos: string[] };
+type WalletBody = { changeAddress: string; address?: string; utxos: string[] };
 
-function payer(body: WalletBody): PayerSnapshotInput {
-  if (!body.changeAddress || !Array.isArray(body.utxos) || body.utxos.length === 0) {
-    throw new Error("Connect a funded wallet first (no change address or UTxOs received).");
+/**
+ * The payer for a build. Browser wallets can lag behind the chain (right after
+ * a transaction, Lace may still list a UTxO that was spent), and a build that
+ * spends a stale UTxO is rejected at submission ("BadInputsUTxO"). So the
+ * wallet's address is read from the chain provider — the source of truth —
+ * and its own UTxO list is only a fallback.
+ */
+async function payerFor(c: Ctx, body: WalletBody): Promise<PayerSnapshotInput> {
+  if (!body.changeAddress) throw new Error("Connect a wallet first.");
+  if (body.address) {
+    const live = await c.provider.fetchAddressUTxOs(body.address);
+    if (live.length > 0) return { changeAddress: body.address, utxos: live };
+  }
+  if (!Array.isArray(body.utxos) || body.utxos.length === 0) {
+    throw new Error("Your wallet has no funds on this network yet. Fund it and try again.");
   }
   return { changeAddress: body.changeAddress, utxos: body.utxos };
 }
@@ -189,7 +201,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       const reward: Amounts = { [unit]: BigInt(r.amount) };
       return { address: r.address.trim(), reward };
     });
-    const contract = contractFor(c, payer(b));
+    const contract = contractFor(c, await payerFor(c, b));
     const now = await contract.now();
     const startTime = now + Math.max(0, Number(b.startInMinutes)) * MINUTE;
     const endTime = startTime + Math.max(1, Number(b.durationMinutes)) * MINUTE;
@@ -211,7 +223,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
 
   if (url.pathname === "/api/build/claim" || url.pathname === "/api/build/recover") {
     const b = body as WalletBody & { ref: string };
-    const contract = contractFor(c, payer(b));
+    const contract = contractFor(c, await payerFor(c, b));
     const [txHash, index] = parseRef(b.ref);
     const utxo = await contract.positionAt(txHash, index);
     if (!utxo) throw new Error("That position is gone (already claimed or recovered).");

@@ -35,6 +35,10 @@ dev: _install
 new-wallet: _install
     npx tsx src/cli.ts new-wallet
 
+# Pay <ada> test ADA from the CLI wallet to <address> (e.g. your browser wallet).
+send address ada: _install
+    npx tsx src/cli.ts send {{address}} {{ada}}
+
 # The Goteo web app (frontend + transaction-building server) on preprod. Needs
 # ../frontend/.env with a provider key (see ../frontend/.env.example) and a
 # Settings deployment in deployments/<network>.json.

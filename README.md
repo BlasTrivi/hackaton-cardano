@@ -40,6 +40,19 @@ Built for the **Cardano DevX Hackathon 2026** with
 
 `just -f off-chain/Justfile dev` prints all of these for the active network.
 
+### A full campaign on preprod
+
+Run end to end from the web app with a Lace wallet, on Dec 11, 2026:
+
+| Step | Transaction |
+| --- | --- |
+| 1. Launch Settings (1 % fee) | [`061885b6…1ee489`](https://preprod.cardanoscan.io/transaction/061885b60c0f3fe47b6d5e4c089cb41154ad7781188a2b3682de5963d81ee489) |
+| 2. Create a campaign: 50 ₳ + 30 ₳ over 10 minutes. One tx mints the campaign token, locks two vesting positions and pays the fee | [`0f28bef4…bb6c41`](https://preprod.cardanoscan.io/transaction/0f28bef4fe7a674ca958dea324b19e36b5cfd6435ed3c317554d76b7d7bb6c41) |
+| 3. Beneficiary claims the vested share mid-schedule | [`f798dd61…afdaf16`](https://preprod.cardanoscan.io/transaction/f798dd61817773d75708371b79389e90d69eb1a370e8d85ff805061faefdaf16) |
+| 4. Claims again later | [`eeee3d25…25ff428`](https://preprod.cardanoscan.io/transaction/eeee3d2590667b7975869623c4b6fc1a5cffc581c3261af9769abfb4a25ff428) |
+| 5. Claims the rest once fully vested (position closed) | [`e035f77c…99c2ff1`](https://preprod.cardanoscan.io/transaction/e035f77c7819c8aa4aeb86e780dec45d2aa0bd9f558ae4cf75fece78899c2ff1) |
+| 6. Creator recovers the 30 ₳ nobody claimed, after the recovery time | [`06c65c63…2a2c1014d`](https://preprod.cardanoscan.io/transaction/06c65c6362791049a9503324e9b1b246ed51966b1d751b702382feb2a2c1014d) |
+
 ## How it works
 
 ```mermaid
@@ -116,6 +129,7 @@ From the project root (`just -f off-chain/Justfile --list` shows them all):
 
 ```bash
 just -f off-chain/Justfile new-wallet                         # throwaway CLI wallet in off-chain/.env.local
+just -f off-chain/Justfile send <address> <ada>               # pay test ADA to another wallet
 just -f off-chain/Justfile settings-init 100                  # launch Settings: 1% fee to your key
 just -f off-chain/Justfile create recipients.example.json 5 60 60   # starts in 5 min, vests 60 min
 just -f off-chain/Justfile positions [address]                # what an address can claim

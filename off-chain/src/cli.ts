@@ -1,6 +1,6 @@
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 
-import { MeshWallet, type UTxO } from "@meshsdk/core";
+import { MeshWallet, output, TxBuilder, type UTxO } from "@meshsdk/core";
 
 import {
   type Amounts,
@@ -31,6 +31,7 @@ import { type GoteoConfig, launchSettings, paymentKeyHash } from "./settings.js"
 //
 //   npx tsx src/cli.ts                                   # status
 //   npx tsx src/cli.ts new-wallet                        # throwaway wallet in .env.local
+//   npx tsx src/cli.ts send <address> <ada>              # pay test ADA to another wallet
 //   npx tsx src/cli.ts settings-init <feeBps> [treasuryKeyHash] [applyDelayMs]
 //   npx tsx src/cli.ts set-fee <feeBps> | set-treasury <keyHash> | pause | unpause
 //   npx tsx src/cli.ts create <recipients.json> [startInMin] [durationMin] [recoveryAfterMin]
@@ -265,6 +266,22 @@ async function newWallet(): Promise<void> {
   console.log("Fund it from the testnet faucet: https://docs.cardano.org/cardano-testnets/tools/faucet");
 }
 
+/** Pay `ada` (decimal) from the CLI wallet to `address`, e.g. to fund a browser wallet. */
+async function send(address: string, ada: string): Promise<void> {
+  if (!/^\d+(\.\d{1,6})?$/.test(ada)) throw new Error(`Invalid ADA amount: ${ada}`);
+  const [whole, frac = ""] = ada.split(".");
+  const lovelace = BigInt(whole!) * 1_000_000n + BigInt(frac.padEnd(6, "0"));
+  const env = requireEnv();
+  const { wallet, provider } = await createWalletFromEnv(env);
+  const builder = new TxBuilder({ network: await resolveNetwork(env, provider), provider });
+  const built = await builder.build([output({ address, value: { lovelace } })], { payer: wallet });
+  await built.sign();
+  await built.submit();
+  await waitForTx(provider, built.txHash, address);
+  console.log(`Sent ${ada} ADA to ${address}.`);
+  console.log(`  tx: ${built.txHash}`);
+}
+
 function int(value: string | undefined, fallback: number, name: string): number {
   const n = Number(value ?? fallback);
   if (!Number.isFinite(n) || n < 0) throw new Error(`${name} must be a non-negative number`);
@@ -280,6 +297,10 @@ async function main(): Promise<void> {
       break;
     case "new-wallet":
       await newWallet();
+      break;
+    case "send":
+      if (!args[0] || !args[1]) throw new Error("usage: send <address> <ada>");
+      await send(args[0], args[1]);
       break;
     case "settings-init":
       if (args[0] === undefined) throw new Error("usage: settings-init <feeBps> [treasuryKeyHash] [applyDelayMs]");
@@ -326,7 +347,7 @@ async function main(): Promise<void> {
       break;
     default:
       throw new Error(
-        `Unknown command "${command}". Use: status | new-wallet | settings-init | set-fee | set-treasury | ` +
+        `Unknown command "${command}". Use: status | new-wallet | send | settings-init | set-fee | set-treasury | ` +
           "pause | unpause | create | positions | campaign | claim | recover",
       );
   }

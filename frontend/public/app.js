@@ -140,9 +140,10 @@ async function api(path, body) {
 
 async function walletPayload() {
   if (!state.api) throw new Error("Connect a wallet first.");
+  // The server reads the wallet's UTxOs from the chain (wallets can lag after a
+  // transaction); the wallet's own list is a fallback.
   const utxos = (await state.api.getUtxos()) ?? [];
-  if (utxos.length === 0) throw new Error("Your wallet has no UTxOs on this network. Fund it from the testnet faucet.");
-  return { changeAddress: state.addressHex, utxos };
+  return { changeAddress: state.addressHex, address: state.address, utxos };
 }
 
 /** Build on the server, sign in the wallet, submit through the server. */
@@ -249,7 +250,7 @@ function positionCard(p, role) {
     <div class="meta"><span>${vestedPct}% vested</span><span>${when(p.startTime)} → ${when(p.endTime)}</span></div>
     <dl class="figures">
       <div class="claimable"><dt>Claimable now</dt><dd>${fmt(claimable)}</dd></div>
-      <div><dt>Still locked</dt><dd>${fmt(remaining)}</dd></div>
+      <div><dt>In this position</dt><dd>${fmt(remaining)}</dd></div>
     </dl>
     ${action}
   </article>`;
@@ -339,10 +340,16 @@ function updateSummary() {
     const budget = recipients.reduce((sum, r) => sum + BigInt(r.amount), 0n);
     const feeBps = BigInt(state.config?.config?.feeBps ?? 0);
     const fee = (budget * feeBps) / 10_000n;
+    // Every output needs min-ada: the treasury output carries at least 1.5 ₳
+    // (2 ₳ when the fee is in tokens), so small campaigns pay that floor.
+    const floor = fee > 0n ? (token ? 2_000_000n : 1_500_000n) : 0n;
+    const adaFee = token ? floor : fee > floor ? fee : floor;
     $("#sum-count").textContent = recipients.length;
     $("#sum-budget").textContent = fmt(budget);
-    $("#sum-fee").textContent = `${fmt(fee)} (${Number(feeBps) / 100}%)`;
-    $("#sum-total").textContent = fmt(budget + fee);
+    $("#sum-fee").textContent = token
+      ? `${fmt(fee)} + ${fmtAda(adaFee)} (${Number(feeBps) / 100}%)`
+      : `${fmtAda(adaFee)} (${Number(feeBps) / 100}%${adaFee > fee ? ", min 1.5 ₳" : ""})`;
+    $("#sum-total").textContent = token ? `${fmt(budget + fee)} + ${fmtAda(adaFee)}` : fmtAda(budget + adaFee);
   } catch {
     $("#sum-total").textContent = "—";
   }
@@ -426,25 +433,27 @@ function renderProtocol(c) {
 async function boot() {
   addRow();
   $("#connect").onclick = (e) => { e.stopPropagation(); showWalletMenu(); };
+  let config;
   try {
-    const config = await api("/api/config");
-    if (!config.ready) {
-      $("#banner").hidden = false;
-      $("#banner").textContent = config.error;
-      $("#network").textContent = "not configured";
-      return;
-    }
-    state.config = config;
-    $("#network").textContent = config.network;
-    $("#network").classList.add("live");
-    $("#stat-fee").textContent = config.config ? `${config.config.feeBps / 100}%` : "—";
-    $("#stat-status").textContent = config.config ? (config.config.paused ? "Paused" : "Live") : "Not found";
-    renderProtocol(config);
-    updateSummary();
+    config = await api("/api/config");
   } catch (err) {
     $("#banner").hidden = false;
     $("#banner").textContent = `Cannot reach the Goteo server: ${err.message}`;
+    return;
   }
+  if (!config.ready) {
+    $("#banner").hidden = false;
+    $("#banner").textContent = config.error;
+    $("#network").textContent = "not configured";
+    return;
+  }
+  state.config = config;
+  $("#network").textContent = config.network;
+  $("#network").classList.add("live");
+  $("#stat-fee").textContent = config.config ? `${config.config.feeBps / 100}%` : "—";
+  $("#stat-status").textContent = config.config ? (config.config.paused ? "Paused" : "Live") : "Not found";
+  renderProtocol(config);
+  updateSummary();
   const saved = localStorage.getItem("goteo:wallet");
   if (saved && window.cardano?.[saved]) await connect(saved).catch(() => localStorage.removeItem("goteo:wallet"));
   else refresh();
