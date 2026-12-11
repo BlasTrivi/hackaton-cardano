@@ -9,13 +9,13 @@ import {
   type NetworkInput,
   networkConfig,
   output,
+  type Payer,
   pubKeyAddress,
   referenceInput,
   resolveScriptHash,
   serializeAddressObj,
   spend,
   TxBuilder,
-  type TxWallet,
   type UTxO,
 } from "@meshsdk/core";
 import {
@@ -340,15 +340,19 @@ export type GoteoContractInput = {
    * or a devnet's `customNetwork(...)`. Every address is checked against it.
    */
   network: NetworkInput;
-  /** The wallet that pays, gets the change, and signs. */
-  wallet: TxWallet;
+  /**
+   * Who pays and gets the change: a wallet (Mesh or CIP-30), or a snapshot of
+   * one — `{ changeAddress, utxos }` with the CBOR a CIP-30 wallet returns —
+   * when the transaction is built here and signed elsewhere (the frontend).
+   */
+  wallet: Payer;
   /** The Settings instance this deployment obeys. */
   settings: SettingsRef;
 };
 
 export class GoteoContract {
   private readonly provider: GoteoProvider;
-  private readonly wallet: TxWallet;
+  private readonly wallet: Payer;
   private readonly settings: SettingsRef;
   private readonly builder: TxBuilder;
   private readonly networkId: 0 | 1;

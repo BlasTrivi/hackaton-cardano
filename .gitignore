@@ -13,6 +13,13 @@ node_modules/
 # The off-chain secrets file (MNEMONIC). The root .env is the shared
 # connection seam and is committed.
 off-chain/.env
+# The web app's provider key.
+frontend/.env
+
+# Devnet logs and history
+devnet/.yaci-devnet.log
+devnet/logs/
+devnet/yaci-cli.history
 
 # IDE
 .idea/

@@ -1,0 +1,454 @@
+// Goteo web app. No build step, no dependencies: the page talks to a CIP-30
+// wallet in the browser and to the Goteo server (off-chain/src/server.ts),
+// which builds every transaction with the tested off-chain library. The
+// wallet signs; keys never leave it.
+
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => [...document.querySelectorAll(sel)];
+
+const state = {
+  config: null,
+  walletKey: null,
+  api: null,
+  addressHex: null,
+  address: null,
+};
+
+// ------------------------------------------------------------- bech32 ----
+// Cardano addresses are bech32 (BIP-173 checksum, no length limit). CIP-30
+// wallets return them as hex bytes.
+
+const CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+function polymod(values) {
+  const G = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
+  let chk = 1;
+  for (const v of values) {
+    const top = chk >>> 25;
+    chk = ((chk & 0x1ffffff) << 5) ^ v;
+    for (let i = 0; i < 5; i++) if ((top >>> i) & 1) chk ^= G[i];
+  }
+  return chk;
+}
+function hrpExpand(hrp) {
+  const codes = [...hrp].map((c) => c.charCodeAt(0));
+  return [...codes.map((c) => c >> 5), 0, ...codes.map((c) => c & 31)];
+}
+function convertBits(bytes, from, to) {
+  let acc = 0;
+  let bits = 0;
+  const out = [];
+  const max = (1 << to) - 1;
+  for (const b of bytes) {
+    acc = ((acc << from) | b) & 0xffffff;
+    bits += from;
+    while (bits >= to) {
+      bits -= to;
+      out.push((acc >> bits) & max);
+    }
+  }
+  if (bits > 0) out.push((acc << (to - bits)) & max);
+  return out;
+}
+export function bech32(hrp, hex) {
+  const bytes = hex.match(/../g).map((h) => parseInt(h, 16));
+  const data = convertBits(bytes, 8, 5);
+  const mod = polymod([...hrpExpand(hrp), ...data, 0, 0, 0, 0, 0, 0]) ^ 1;
+  const checksum = [0, 1, 2, 3, 4, 5].map((p) => (mod >>> (5 * (5 - p))) & 31);
+  return `${hrp}1${[...data, ...checksum].map((d) => CHARSET[d]).join("")}`;
+}
+
+// ------------------------------------------------------------- format ----
+
+const ADA = 1_000_000n;
+function isLovelace(unit) {
+  return unit === "lovelace";
+}
+function fmtAda(lovelace) {
+  const v = BigInt(lovelace);
+  const whole = v / ADA;
+  const frac = (v % ADA).toString().padStart(6, "0").replace(/0+$/, "");
+  return `${whole.toLocaleString("en-US")}${frac ? "." + frac : ""} ₳`;
+}
+function fmtAmounts(amounts) {
+  const entries = Object.entries(amounts ?? {});
+  if (entries.length === 0) return "—";
+  return entries
+    .map(([unit, q]) => (isLovelace(unit) ? fmtAda(q) : `${BigInt(q).toLocaleString("en-US")} ${shortUnit(unit)}`))
+    .join(" + ");
+}
+function shortUnit(unit) {
+  const name = unit.slice(56);
+  try {
+    const text = decodeURIComponent(name.replace(/(..)/g, "%$1"));
+    if (/^[\x20-\x7e]+$/.test(text)) return text;
+  } catch {}
+  return `${unit.slice(0, 6)}…${name.slice(0, 8)}`;
+}
+function short(s, n = 8) {
+  return s.length > 2 * n + 1 ? `${s.slice(0, n)}…${s.slice(-n)}` : s;
+}
+function when(ms) {
+  return new Date(ms).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+function relative(ms) {
+  const diff = ms - Date.now();
+  const abs = Math.abs(diff);
+  const units = [["day", 86_400_000], ["hour", 3_600_000], ["minute", 60_000]];
+  for (const [name, size] of units) {
+    if (abs >= size) {
+      const n = Math.round(abs / size);
+      const label = `${n} ${name}${n === 1 ? "" : "s"}`;
+      return diff > 0 ? `in ${label}` : `${label} ago`;
+    }
+  }
+  return diff > 0 ? "in less than a minute" : "just now";
+}
+function adaToLovelace(text) {
+  const t = String(text).trim();
+  if (!/^\d+(\.\d{1,6})?$/.test(t)) throw new Error(`"${text}" is not a valid ADA amount`);
+  const [whole, frac = ""] = t.split(".");
+  return (BigInt(whole) * ADA + BigInt(frac.padEnd(6, "0"))).toString();
+}
+function txLink(hash) {
+  return `<a href="${state.config.explorer}/transaction/${hash}" target="_blank" rel="noopener">${short(hash, 10)}</a>`;
+}
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+
+// -------------------------------------------------------------- toasts ---
+
+function toast(html, kind = "", ms = 7000) {
+  const el = document.createElement("div");
+  el.className = `toast ${kind}`;
+  el.innerHTML = html;
+  $("#toasts").append(el);
+  if (ms) setTimeout(() => el.remove(), ms);
+  return el;
+}
+
+// ----------------------------------------------------------------- API ---
+
+async function api(path, body) {
+  const res = await fetch(path, body
+    ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }
+    : undefined);
+  const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+  if (!res.ok || data.error) throw new Error(data.error ?? `HTTP ${res.status}`);
+  return data;
+}
+
+async function walletPayload() {
+  if (!state.api) throw new Error("Connect a wallet first.");
+  const utxos = (await state.api.getUtxos()) ?? [];
+  if (utxos.length === 0) throw new Error("Your wallet has no UTxOs on this network. Fund it from the testnet faucet.");
+  return { changeAddress: state.addressHex, utxos };
+}
+
+/** Build on the server, sign in the wallet, submit through the server. */
+async function signAndSubmit(path, body, label) {
+  const pending = toast(`${label}: building the transaction…`, "", 0);
+  try {
+    const built = await api(path, { ...(await walletPayload()), ...body });
+    pending.innerHTML = `${label}: please sign in your wallet…`;
+    const witness = await state.api.signTx(built.tx, true);
+    pending.innerHTML = `${label}: submitting…`;
+    const { txHash } = await api("/api/submit", { tx: built.tx, witness });
+    pending.remove();
+    toast(`<b>${label} submitted.</b><br/>Tx ${txLink(txHash)} — it shows up after the next block (~20 s).`, "ok", 15000);
+    setTimeout(refresh, 25_000);
+    return { ...built, txHash };
+  } catch (err) {
+    pending.remove();
+    const message = err?.info ?? err?.message ?? String(err);
+    toast(`<b>${label} failed.</b><br/>${escapeHtml(message)}`, "error", 12000);
+    throw err;
+  }
+}
+
+// -------------------------------------------------------------- wallet ---
+
+function wallets() {
+  const c = window.cardano ?? {};
+  return Object.keys(c)
+    .filter((k) => typeof c[k]?.enable === "function" && c[k]?.name)
+    .map((k) => ({ key: k, name: c[k].name, icon: c[k].icon }));
+}
+
+function showWalletMenu() {
+  $(".wallet-menu")?.remove();
+  const list = wallets();
+  const menu = document.createElement("div");
+  menu.className = "wallet-menu";
+  menu.innerHTML = list.length
+    ? list.map((w) => `<button class="btn" data-key="${w.key}"><img src="${w.icon}" alt="" width="18" height="18"/> ${escapeHtml(w.name)}</button>`).join("")
+    : `<p class="hint" style="padding:8px">No Cardano wallet found. Install Lace or Eternl and switch it to <b>preprod</b>.</p>`;
+  document.body.append(menu);
+  menu.addEventListener("click", async (e) => {
+    const key = e.target.closest("button")?.dataset.key;
+    if (!key) return;
+    menu.remove();
+    await connect(key).catch((err) => toast(`Could not connect: ${escapeHtml(err?.info ?? err?.message ?? err)}`, "error"));
+  });
+  setTimeout(() => document.addEventListener("click", function close(ev) {
+    if (!menu.contains(ev.target)) { menu.remove(); document.removeEventListener("click", close); }
+  }), 0);
+}
+
+async function connect(key) {
+  const api = await window.cardano[key].enable();
+  const networkId = await api.getNetworkId();
+  if (state.config && networkId !== state.config.networkId) {
+    throw new Error(`Your wallet is on ${networkId === 1 ? "mainnet" : "a test network"} but Goteo runs on ${state.config.network}. Switch the wallet's network.`);
+  }
+  state.api = api;
+  state.walletKey = key;
+  state.addressHex = await api.getChangeAddress();
+  state.address = bech32(networkId === 1 ? "addr" : "addr_test", state.addressHex);
+  localStorage.setItem("goteo:wallet", key);
+  const w = window.cardano[key];
+  $("#wallet").innerHTML = `<img src="${w.icon}" alt=""/> <span class="addr" title="${state.address}">${short(state.address, 10)}</span>
+    <button class="btn btn-ghost btn-small" id="disconnect">Disconnect</button>`;
+  $("#disconnect").onclick = () => {
+    localStorage.removeItem("goteo:wallet");
+    location.reload();
+  };
+  await refresh();
+}
+
+// ------------------------------------------------------------ positions ---
+
+function positionCard(p, role) {
+  const unit = Object.keys(p.total)[0] ?? "lovelace";
+  const now = Date.now();
+  const claimable = BigInt(p.claimable[unit] ?? 0);
+  const total = BigInt(p.total[unit] ?? 0);
+  const remaining = BigInt(p.remaining[unit] ?? 0);
+  const claimed = total - remaining;
+  const vestedPct = Math.round(p.progress * 100);
+  const claimedPct = total > 0n ? Number((claimed * 1000n) / total) / 10 : 0;
+  const status =
+    now < p.startTime ? `Starts ${relative(p.startTime)}`
+    : now < p.endTime ? `Vesting · ends ${relative(p.endTime)}`
+    : now < p.recoveryTime ? "Fully vested"
+    : "Recoverable by the creator";
+  const fmt = (q) => (isLovelace(unit) ? fmtAda(q) : `${q.toLocaleString("en-US")} ${shortUnit(unit)}`);
+  const action =
+    role === "beneficiary"
+      ? `<button class="btn btn-primary btn-block" data-claim="${p.ref}" ${claimable > 0n ? "" : "disabled"}>Claim ${fmt(claimable)}</button>`
+      : now > p.recoveryTime
+        ? `<button class="btn btn-block" data-recover="${p.ref}">Recover ${fmt(remaining)}</button>`
+        : `<button class="btn btn-block" disabled>Recoverable ${relative(p.recoveryTime)}</button>`;
+  const who = role === "beneficiary"
+    ? `from <span class="mono">${short(p.locker, 6)}</span>`
+    : `to <span class="mono">${short(p.beneficiary, 6)}</span>`;
+  return `<article class="card position">
+    <div class="meta"><span>${status}</span><span>${who}</span></div>
+    <div class="amount">${fmt(total)}</div>
+    <div class="bar" title="${vestedPct}% vested · ${claimedPct}% claimed"><span style="width:${vestedPct}%"></span><i style="width:${claimedPct}%"></i></div>
+    <div class="meta"><span>${vestedPct}% vested</span><span>${when(p.startTime)} → ${when(p.endTime)}</span></div>
+    <dl class="figures">
+      <div class="claimable"><dt>Claimable now</dt><dd>${fmt(claimable)}</dd></div>
+      <div><dt>Still locked</dt><dd>${fmt(remaining)}</dd></div>
+    </dl>
+    ${action}
+  </article>`;
+}
+
+async function loadPositions(role, target) {
+  const el = $(target);
+  if (!state.address) {
+    el.innerHTML = `<div class="empty">Connect your wallet to see ${role === "beneficiary" ? "your rewards" : "the campaigns you funded"}.</div>`;
+    return;
+  }
+  el.innerHTML = `<div class="empty">Loading…</div>`;
+  try {
+    const q = new URLSearchParams({ address: state.address, role: role === "beneficiary" ? "beneficiary" : "creator" });
+    const { positions } = await api(`/api/positions?${q}`);
+    el.innerHTML = positions.length
+      ? positions.map((p) => positionCard(p, role)).join("")
+      : `<div class="empty">${role === "beneficiary" ? "No rewards for this wallet yet." : "You have not funded any campaign yet."}</div>`;
+  } catch (err) {
+    el.innerHTML = `<div class="empty">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+async function refresh() {
+  await Promise.all([loadPositions("beneficiary", "#rewards"), loadPositions("creator", "#campaigns")]);
+}
+
+document.addEventListener("click", async (e) => {
+  const claim = e.target.closest("[data-claim]");
+  const recover = e.target.closest("[data-recover]");
+  const btn = claim ?? recover;
+  if (!btn) return;
+  btn.disabled = true;
+  try {
+    if (claim) await signAndSubmit("/api/build/claim", { ref: claim.dataset.claim }, "Claim");
+    else await signAndSubmit("/api/build/recover", { ref: recover.dataset.recover }, "Recovery");
+  } catch {
+    btn.disabled = false;
+  }
+});
+
+// --------------------------------------------------------------- create ---
+
+function addRow(address = "", amount = "") {
+  const row = document.createElement("div");
+  row.className = "recipient";
+  row.innerHTML = `<input placeholder="addr_test1…" value="${escapeHtml(address)}" spellcheck="false" aria-label="Recipient address"/>
+    <input placeholder="Amount" value="${escapeHtml(amount)}" inputmode="decimal" aria-label="Amount"/>
+    <button type="button" class="btn btn-ghost" title="Remove">✕</button>`;
+  row.querySelector("button").onclick = () => { row.remove(); updateSummary(); };
+  row.addEventListener("input", updateSummary);
+  $("#rows").append(row);
+}
+
+function readRecipients() {
+  const token = $("#asset-kind").value === "token";
+  return $$("#rows .recipient")
+    .map((row) => {
+      const [address, amount] = [...row.querySelectorAll("input")].map((i) => i.value.trim());
+      return { address, amount };
+    })
+    .filter((r) => r.address || r.amount)
+    .map((r) => {
+      if (!/^addr(_test)?1[0-9a-z]+$/.test(r.address)) throw new Error(`Invalid address: ${r.address || "(empty)"}`);
+      const amount = token ? (/^\d+$/.test(r.amount) ? r.amount : (() => { throw new Error(`Token amounts are whole numbers: ${r.amount}`); })()) : adaToLovelace(r.amount);
+      if (BigInt(amount) <= 0n) throw new Error("Amounts must be positive");
+      return { address: r.address, amount };
+    });
+}
+
+function scheduleMinutes() {
+  const v = (id) => Number($(`#${id}`).value) * Number($(`#${id}-unit`).value);
+  return { startInMinutes: v("start-in"), durationMinutes: v("duration"), recoveryAfterMinutes: v("recovery") };
+}
+
+function updateSummary() {
+  const s = scheduleMinutes();
+  const start = Date.now() + s.startInMinutes * 60_000;
+  const end = start + s.durationMinutes * 60_000;
+  const recovery = end + s.recoveryAfterMinutes * 60_000;
+  $("#timeline").innerHTML = `<div>Starts <b>${when(start)}</b></div><div>Fully vested <b>${when(end)}</b></div><div>You can recover leftovers from <b>${when(recovery)}</b></div>`;
+  const token = $("#asset-kind").value === "token";
+  const unit = token ? $("#unit").value.trim() : "lovelace";
+  const fmt = (q) => (token ? `${q.toLocaleString("en-US")} ${unit ? shortUnit(unit) : "tokens"}` : fmtAda(q));
+  try {
+    const recipients = readRecipients();
+    const budget = recipients.reduce((sum, r) => sum + BigInt(r.amount), 0n);
+    const feeBps = BigInt(state.config?.config?.feeBps ?? 0);
+    const fee = (budget * feeBps) / 10_000n;
+    $("#sum-count").textContent = recipients.length;
+    $("#sum-budget").textContent = fmt(budget);
+    $("#sum-fee").textContent = `${fmt(fee)} (${Number(feeBps) / 100}%)`;
+    $("#sum-total").textContent = fmt(budget + fee);
+  } catch {
+    $("#sum-total").textContent = "—";
+  }
+}
+
+$("#add-row").onclick = () => addRow();
+$("#toggle-csv").onclick = () => { $("#csv-wrap").hidden = !$("#csv-wrap").hidden; };
+$("#load-csv").onclick = () => {
+  const lines = $("#csv").value.split(/\n+/).map((l) => l.trim()).filter(Boolean);
+  $("#rows").innerHTML = "";
+  for (const line of lines) {
+    const [address, amount] = line.split(/[,;\t ]+/);
+    addRow(address ?? "", amount ?? "");
+  }
+  $("#csv-wrap").hidden = true;
+  updateSummary();
+};
+$("#asset-kind").onchange = () => { $("#unit-wrap").hidden = $("#asset-kind").value !== "token"; updateSummary(); };
+$("#create-form").addEventListener("input", updateSummary);
+$("#create-form").addEventListener("change", updateSummary);
+
+$("#create-form").onsubmit = async (e) => {
+  e.preventDefault();
+  let recipients;
+  try {
+    recipients = readRecipients();
+    if (recipients.length === 0) throw new Error("Add at least one recipient.");
+  } catch (err) {
+    toast(escapeHtml(err.message), "error");
+    return;
+  }
+  const token = $("#asset-kind").value === "token";
+  const unit = token ? $("#unit").value.trim() : "lovelace";
+  if (token && !/^[0-9a-f]{56}([0-9a-f]{2}){0,32}$/.test(unit)) {
+    toast("Enter the token unit: policy id (56 hex) + asset name in hex.", "error");
+    return;
+  }
+  const btn = $("#create-btn");
+  btn.disabled = true;
+  try {
+    const created = await signAndSubmit("/api/build/create", { recipients, unit, ...scheduleMinutes() }, "Campaign");
+    toast(`Campaign id <span class="mono">${short(created.campaignId, 10)}</span> · fee ${fmtAmounts(created.fee)}`, "ok", 20000);
+    $("#rows").innerHTML = "";
+    addRow();
+    updateSummary();
+  } catch {
+    // already reported
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+// ---------------------------------------------------------------- tabs ----
+
+$$(".tab").forEach((tab) => {
+  tab.onclick = () => {
+    $$(".tab").forEach((t) => t.classList.toggle("active", t === tab));
+    $$(".panel").forEach((p) => { p.hidden = p.id !== `tab-${tab.dataset.tab}`; });
+    if (tab.dataset.tab === "create") updateSummary();
+  };
+});
+$$("[data-refresh]").forEach((b) => { b.onclick = refresh; });
+
+// ---------------------------------------------------------------- boot ----
+
+function renderProtocol(c) {
+  const link = (path, text) => `<a href="${c.explorer}/${path}" target="_blank" rel="noopener" class="mono">${text}</a>`;
+  const cfg = c.config;
+  $("#protocol").innerHTML = `
+    <dt>Network</dt><dd>${c.network}</dd>
+    <dt>Campaign policy id</dt><dd>${link(`tokenPolicy/${c.policyId}`, c.policyId)}</dd>
+    <dt>Positions (vesting script)</dt><dd>${link(`address/${c.vestingAddress}`, c.vestingAddress)}</dd>
+    <dt>Settings NFT</dt><dd class="mono">${c.settings.policyId}.${c.settings.tokenName}</dd>
+    <dt>Settings address</dt><dd>${link(`address/${c.settings.address}`, c.settings.address)}</dd>
+    <dt>Fee</dt><dd>${cfg ? `${cfg.feeBps / 100}% of every campaign budget` : "—"}</dd>
+    <dt>Treasury key</dt><dd class="mono">${cfg?.treasury ?? "—"}</dd>
+    <dt>Status</dt><dd>${cfg ? (cfg.paused ? "Paused — no new campaigns" : "Live") : "—"}</dd>
+    ${c.pending ? `<dt>Pending change</dt><dd>fee ${c.pending.config.feeBps / 100}%${c.pending.config.paused ? ", paused" : ""} — applies after ${when(c.pending.applyAfter)}</dd>` : ""}`;
+}
+
+async function boot() {
+  addRow();
+  $("#connect").onclick = (e) => { e.stopPropagation(); showWalletMenu(); };
+  try {
+    const config = await api("/api/config");
+    if (!config.ready) {
+      $("#banner").hidden = false;
+      $("#banner").textContent = config.error;
+      $("#network").textContent = "not configured";
+      return;
+    }
+    state.config = config;
+    $("#network").textContent = config.network;
+    $("#network").classList.add("live");
+    $("#stat-fee").textContent = config.config ? `${config.config.feeBps / 100}%` : "—";
+    $("#stat-status").textContent = config.config ? (config.config.paused ? "Paused" : "Live") : "Not found";
+    renderProtocol(config);
+    updateSummary();
+  } catch (err) {
+    $("#banner").hidden = false;
+    $("#banner").textContent = `Cannot reach the Goteo server: ${err.message}`;
+  }
+  const saved = localStorage.getItem("goteo:wallet");
+  if (saved && window.cardano?.[saved]) await connect(saved).catch(() => localStorage.removeItem("goteo:wallet"));
+  else refresh();
+}
+
+// Wallet extensions inject window.cardano shortly after load.
+window.addEventListener("load", () => setTimeout(boot, 300));

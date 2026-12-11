@@ -33,6 +33,13 @@ test-integration:
     @echo '{{BOLD + CYAN}}▶ devnet · integration test · Yaci DevKit{{NORMAL}}'
     @just -f devnet/Justfile test
 
+# --- Web app (preprod) ---
+# Build the validators, then serve the Goteo web app at http://localhost:3000.
+# Needs frontend/.env (copy frontend/.env.example) with a preprod provider key.
+frontend: build-on-chain
+    @echo '{{BOLD + CYAN}}▶ frontend · Goteo web app{{NORMAL}}'
+    @just -f off-chain/Justfile frontend
+
 # --- Aggregate tasks ---
 build: build-on-chain build-off-chain
     @echo '{{BOLD + GREEN}}✓ Build complete{{NORMAL}}'

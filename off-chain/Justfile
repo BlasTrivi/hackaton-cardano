@@ -30,8 +30,20 @@ test: _install
 dev: _install
     npm run start
 
+# Create a throwaway wallet for the CLI and save its mnemonic in .env.local
+# (gitignored). Fund the printed address from the testnet faucet.
+new-wallet: _install
+    npx tsx src/cli.ts new-wallet
+
+# The Goteo web app (frontend + transaction-building server) on preprod. Needs
+# ../frontend/.env with a provider key (see ../frontend/.env.example) and a
+# Settings deployment in deployments/<network>.json.
+frontend: _install
+    @npm run --silent bundle-blueprint
+    npx tsx src/server.ts
+
 # Launch the protocol Settings, owned by your wallet's key, and save it to
-# settings.json. Campaigns are bound to it. <fee_bps> is the protocol fee in
+# deployments/<network>.json. Campaigns are bound to it. <fee_bps> is the protocol fee in
 # basis points (100 = 1%); <treasury> the payment key hash that receives it
 # ("-" = your wallet's key); <delay> the minimum ms between proposing a change
 # and applying it (a public timelock on fee changes).

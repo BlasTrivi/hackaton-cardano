@@ -1,6 +1,6 @@
-import { readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 
-import type { UTxO } from "@meshsdk/core";
+import { MeshWallet, type UTxO } from "@meshsdk/core";
 
 import {
   type Amounts,
@@ -13,7 +13,7 @@ import {
 import {
   createGoteoFromEnv,
   createWalletFromEnv,
-  DEPLOYMENT_FILE,
+  deploymentFile,
   type GoteoEnv,
   loadDeployment,
   loadEnv,
@@ -30,6 +30,7 @@ import { type GoteoConfig, launchSettings, paymentKeyHash } from "./settings.js"
 // and the required environment variables are present.
 //
 //   npx tsx src/cli.ts                                   # status
+//   npx tsx src/cli.ts new-wallet                        # throwaway wallet in .env.local
 //   npx tsx src/cli.ts settings-init <feeBps> [treasuryKeyHash] [applyDelayMs]
 //   npx tsx src/cli.ts set-fee <feeBps> | set-treasury <keyHash> | pause | unpause
 //   npx tsx src/cli.ts create <recipients.json> [startInMin] [durationMin] [recoveryAfterMin]
@@ -62,10 +63,10 @@ function requireEnv(): GoteoEnv {
 
 async function connect() {
   const env = requireEnv();
-  const deployment = loadDeployment();
+  const deployment = loadDeployment(deploymentFile(env));
   if (deployment === null) {
     throw new Error(
-      `No Settings instance (${DEPLOYMENT_FILE} missing). Launch one first: ` +
+      `No Settings instance (${deploymentFile(env)} missing). Launch one first: ` +
         "just -f off-chain/Justfile settings-init <feeBps>",
     );
   }
@@ -86,7 +87,7 @@ async function printStatus(): Promise<void> {
     for (const key of env.missing) console.log(`  - ${key}`);
     return;
   }
-  const deployment = loadDeployment();
+  const deployment = loadDeployment(deploymentFile(env.env));
   if (deployment === null) {
     console.log("Environment ready. No Settings instance yet; launch one with:");
     console.log("  just -f off-chain/Justfile settings-init <feeBps>");
@@ -134,10 +135,10 @@ async function settingsInit(feeBps: number, treasury: string | undefined, applyD
   await built.sign();
   await built.submit();
   await waitForTx(provider, built.txHash, address);
-  saveDeployment(deployment);
+  saveDeployment(deployment, deploymentFile(env));
   console.log(`Settings launched: fee ${feeBps / 100}% → treasury ${config.treasury}.`);
   console.log(`  tx: ${built.txHash}`);
-  console.log(`  saved to ${DEPLOYMENT_FILE}; campaigns are bound to it.`);
+  console.log(`  saved to ${deploymentFile(env)}; campaigns are bound to it.`);
 }
 
 /** Propose a new configuration and apply it once the delay has passed. */
@@ -246,6 +247,24 @@ async function claimOrRecover(ref: string, action: "claim" | "recover"): Promise
   console.log(`  tx: ${built.txHash}`);
 }
 
+/** Create a throwaway wallet and store its mnemonic in .env.local (gitignored). */
+async function newWallet(): Promise<void> {
+  const current = loadEnv(undefined, { requireMnemonic: false });
+  if (current.ok && current.env.mnemonic.length > 0) {
+    throw new Error("MNEMONIC is already set (.env.local); remove it first to create a new wallet.");
+  }
+  const brewed = MeshWallet.brew();
+  const words = Array.isArray(brewed) ? brewed : String(brewed).split(" ");
+  const networkId = current.ok ? current.env.networkId : 0;
+  const wallet = new MeshWallet({ networkId, key: { type: "mnemonic", words } });
+  await wallet.init();
+  const prefix = existsSync(".env.local") ? "\n" : "";
+  appendFileSync(".env.local", `${prefix}MNEMONIC=${words.join(" ")}\n`);
+  console.log("New wallet saved to off-chain/.env.local (gitignored — never commit it).");
+  console.log(`Address: ${await wallet.getChangeAddress()}`);
+  console.log("Fund it from the testnet faucet: https://docs.cardano.org/cardano-testnets/tools/faucet");
+}
+
 function int(value: string | undefined, fallback: number, name: string): number {
   const n = Number(value ?? fallback);
   if (!Number.isFinite(n) || n < 0) throw new Error(`${name} must be a non-negative number`);
@@ -258,6 +277,9 @@ async function main(): Promise<void> {
     case undefined:
     case "status":
       await printStatus();
+      break;
+    case "new-wallet":
+      await newWallet();
       break;
     case "settings-init":
       if (args[0] === undefined) throw new Error("usage: settings-init <feeBps> [treasuryKeyHash] [applyDelayMs]");
@@ -304,7 +326,7 @@ async function main(): Promise<void> {
       break;
     default:
       throw new Error(
-        `Unknown command "${command}". Use: status | settings-init | set-fee | set-treasury | ` +
+        `Unknown command "${command}". Use: status | new-wallet | settings-init | set-fee | set-treasury | ` +
           "pause | unpause | create | positions | campaign | claim | recover",
       );
   }

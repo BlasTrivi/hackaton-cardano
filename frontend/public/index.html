@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Goteo — vested incentives for Cardano protocols</title>
+    <meta name="description" content="Run incentive campaigns whose rewards vest over time, on Cardano." />
+    <link rel="icon" href="logo.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="#">
+        <img src="logo.svg" alt="" width="32" height="32" />
+        <span>Goteo</span>
+      </a>
+      <span id="network" class="pill">…</span>
+      <div class="wallet" id="wallet">
+        <button class="btn btn-primary" id="connect">Connect wallet</button>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero">
+        <div>
+          <h1>Incentives that <em>drip</em>, not dump.</h1>
+          <p class="lead">
+            Pay your users in one transaction. Every reward vests linearly, every position is
+            validated on chain, and whatever nobody claims comes back to you.
+          </p>
+        </div>
+        <dl class="stats" id="stats">
+          <div><dt>Protocol fee</dt><dd id="stat-fee">—</dd></div>
+          <div><dt>Status</dt><dd id="stat-status">—</dd></div>
+          <div><dt>Built on</dt><dd>contracts-library<br /><small>Vesting · Settings</small></dd></div>
+        </dl>
+      </section>
+
+      <div id="banner" class="banner" hidden></div>
+
+      <nav class="tabs" role="tablist">
+        <button class="tab active" data-tab="rewards" role="tab">My rewards</button>
+        <button class="tab" data-tab="create" role="tab">Create campaign</button>
+        <button class="tab" data-tab="campaigns" role="tab">My campaigns</button>
+        <button class="tab" data-tab="protocol" role="tab">Protocol</button>
+      </nav>
+
+      <!-- My rewards -->
+      <section class="panel" id="tab-rewards">
+        <div class="panel-head">
+          <h2>My rewards</h2>
+          <button class="btn btn-ghost" data-refresh>Refresh</button>
+        </div>
+        <div id="rewards" class="grid"></div>
+      </section>
+
+      <!-- Create campaign -->
+      <section class="panel" id="tab-create" hidden>
+        <div class="panel-head">
+          <h2>Create a campaign</h2>
+        </div>
+        <form id="create-form" class="create">
+          <div class="card">
+            <h3>1 · Recipients</h3>
+            <p class="hint">One vesting position per recipient (up to 30 per campaign).</p>
+            <div class="asset-row">
+              <label>Reward asset
+                <select id="asset-kind">
+                  <option value="ada">ADA</option>
+                  <option value="token">Native token</option>
+                </select>
+              </label>
+              <label id="unit-wrap" hidden>Token unit (policy id + hex name)
+                <input id="unit" placeholder="e.g. 8888…474f54454f" spellcheck="false" />
+              </label>
+            </div>
+            <div id="rows"></div>
+            <div class="row-actions">
+              <button type="button" class="btn btn-ghost" id="add-row">+ Add recipient</button>
+              <button type="button" class="btn btn-ghost" id="toggle-csv">Paste CSV</button>
+            </div>
+            <div id="csv-wrap" hidden>
+              <textarea id="csv" rows="5" spellcheck="false" placeholder="addr_test1…, 100&#10;addr_test1…, 50"></textarea>
+              <button type="button" class="btn btn-ghost" id="load-csv">Load rows</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>2 · Schedule</h3>
+            <div class="schedule">
+              <label>Vesting starts in
+                <span class="combo"><input id="start-in" type="number" min="0" value="5" />
+                  <select id="start-unit"><option value="1">minutes</option><option value="60">hours</option><option value="1440">days</option></select></span>
+              </label>
+              <label>and lasts
+                <span class="combo"><input id="duration" type="number" min="1" value="30" />
+                  <select id="duration-unit"><option value="1">minutes</option><option value="60">hours</option><option value="1440" selected>days</option></select></span>
+              </label>
+              <label>You can recover unclaimed rewards
+                <span class="combo"><input id="recovery" type="number" min="1" value="30" />
+                  <select id="recovery-unit"><option value="1">minutes</option><option value="60">hours</option><option value="1440" selected>days</option></select></span>
+                <small>after the end</small>
+              </label>
+            </div>
+            <div id="timeline" class="timeline"></div>
+          </div>
+
+          <aside class="card summary">
+            <h3>3 · Review</h3>
+            <dl>
+              <div><dt>Recipients</dt><dd id="sum-count">0</dd></div>
+              <div><dt>Rewards budget</dt><dd id="sum-budget">0</dd></div>
+              <div><dt>Protocol fee</dt><dd id="sum-fee">0</dd></div>
+              <div class="total"><dt>You pay</dt><dd id="sum-total">0</dd></div>
+            </dl>
+            <p class="hint">Plus network fees and ~1.5 ADA min-ada per position, which goes to each recipient.</p>
+            <button class="btn btn-primary btn-block" id="create-btn" type="submit">Create campaign</button>
+          </aside>
+        </form>
+      </section>
+
+      <!-- My campaigns -->
+      <section class="panel" id="tab-campaigns" hidden>
+        <div class="panel-head">
+          <h2>My campaigns</h2>
+          <button class="btn btn-ghost" data-refresh>Refresh</button>
+        </div>
+        <p class="hint">Positions you funded. After the recovery time you can take back what was not claimed.</p>
+        <div id="campaigns" class="grid"></div>
+      </section>
+
+      <!-- Protocol -->
+      <section class="panel" id="tab-protocol" hidden>
+        <div class="panel-head"><h2>Protocol</h2></div>
+        <div class="card">
+          <dl class="kv" id="protocol"></dl>
+        </div>
+        <div class="card explainer">
+          <h3>How it works</h3>
+          <ol>
+            <li><b>One transaction per campaign.</b> It mints a unique campaign token, locks one
+              contracts-library vesting position per recipient and pays the protocol fee.</li>
+            <li><b>Validated on chain.</b> Goteo's campaign policy rejects the transaction unless every
+              position has a sane schedule, a well-formed bundle and enough funds — the checks the
+              vesting contract leaves to off-chain code.</li>
+            <li><b>Rewards drip.</b> Recipients claim what has vested whenever they like, with their own key.</li>
+            <li><b>Nothing gets stuck.</b> After the recovery time the creator recovers whatever was not claimed.</li>
+            <li><b>Governed, with a timelock.</b> Fee, treasury and pause live in a contracts-library
+              Settings UTxO: changes are proposed first and applied later.</li>
+          </ol>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      Goteo · Cardano DevX Hackathon 2026 · built with cardano-init, Aiken, MeshJS and contracts-library
+    </footer>
+
+    <div id="toasts" class="toasts" aria-live="polite"></div>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>
