@@ -4,6 +4,7 @@ import {
   deserializeAddress,
   deserializeDatum,
   type IFetcher,
+  type ISubmitter,
   mConStr0,
   mConStr1,
   networkConfig,
@@ -26,21 +27,40 @@ import {
   settingsTypedScript,
 } from "@contracts-library/meshjs";
 
-import { findSettingsUtxo, type GiftCardProvider, type SettingsRef } from "./contract.js";
-
 // Version note: @contracts-library/meshjs (package.json) ships the Settings
 // validator that the on-chain code reads through contracts-library-aiken
 // (../on-chain/aiken.toml). Bump the two together.
 //
-// The protocol's Settings instance, driven through @contracts-library/meshjs
-// (beta). It holds one value, `{ pause_protocol: Bool }`, that the gift card's
-// `redeem` validator reads. Changing it takes two transactions: `propose` writes
-// the new value as pending, and `apply` makes it current once `applyDelay` ms
-// have passed since the proposal's validity window closed. The library gives
-// each transaction as Mesh `TxBuilder` parts; this module builds them, the same
-// way ./contract.ts builds the gift-card transactions.
+// Goteo's protocol configuration lives in a contracts-library Settings
+// instance (beta): `ProtocolSettings { config: GoteoConfig }`, read by the
+// campaign minting policy as a reference input. Changing it takes two
+// transactions: `propose` writes the new value as pending, and `apply` makes
+// it current once `applyDelay` ms have passed since the proposal's validity
+// window closed. That delay is a public timelock: campaign creators can see a
+// fee change coming before it takes effect.
 //
-// Like ./contract.ts, this module has no Node-only dependencies.
+// This module has no Node-only dependencies, so a frontend can import it.
+
+/**
+ * Where the contracts read the chain and send transactions. Every Mesh
+ * provider (BlockfrostProvider, YaciProvider, ...) is both. Give a MeshWallet
+ * the same provider object: its UTxO reads are cached for 10 s, and a submit
+ * clears that cache.
+ */
+export type GoteoProvider = IFetcher & ISubmitter;
+
+/** Largest admissible fee: 10 000 basis points = 100 %. */
+export const MAX_FEE_BPS = 10_000;
+
+/** What the protocol owner governs. Mirrors `GoteoConfig` on chain. */
+export type GoteoConfig = {
+  /** While true, no new campaign can be created (existing positions still work). */
+  paused: boolean;
+  /** Protocol fee in basis points of every asset in a campaign budget. */
+  feeBps: number;
+  /** Payment key hash (56 hex chars) that receives the fee. */
+  treasury: string;
+};
 
 /**
  * How long a propose transaction stays valid. It must outlast block production
@@ -61,7 +81,7 @@ export async function chainTime(fetcher: IFetcher): Promise<number> {
 /**
  * Everything needed to re-derive a Settings instance: its one-shot seed UTxO,
  * the key that may propose and apply changes, and the apply delay. Persist it
- * (see `saveDeployment` in ./node.ts); gift cards are bound to it.
+ * (see `saveDeployment` in ./node.ts); campaigns are bound to it.
  */
 export type SettingsDeployment = {
   seedUtxo: { txHash: string; outputIndex: number };
@@ -71,11 +91,31 @@ export type SettingsDeployment = {
   applyDelay: number;
 };
 
-/** The current value and any pending proposal. */
-export type SettingsState = {
-  paused: boolean;
-  pending: { paused: boolean; applyAfter: number } | null;
+/**
+ * The Settings instance a campaign policy obeys: the settings NFT (policy id +
+ * hex token name) and the address of the UTxO holding it.
+ */
+export type SettingsRef = {
+  policyId: string;
+  tokenName: string;
+  address: string;
 };
+
+/** The current configuration and any pending proposal. */
+export type SettingsState = {
+  config: GoteoConfig;
+  pending: { config: GoteoConfig; applyAfter: number } | null;
+};
+
+/** Throws unless `config` is admissible on chain. */
+export function assertValidConfig(config: GoteoConfig): void {
+  if (!Number.isSafeInteger(config.feeBps) || config.feeBps < 0 || config.feeBps > MAX_FEE_BPS) {
+    throw new Error(`Invalid fee: ${config.feeBps} bps (expected an integer 0..${MAX_FEE_BPS})`);
+  }
+  if (!/^[0-9a-f]{56}$/.test(config.treasury)) {
+    throw new Error(`Invalid treasury key hash: ${config.treasury} (expected 56 lowercase hex chars)`);
+  }
+}
 
 /** The contracts-library parameters of a deployment. */
 export function settingsParams(deployment: SettingsDeployment): SettingsParams {
@@ -97,7 +137,7 @@ export function settingsScriptFor(deployment: SettingsDeployment) {
   return settingsTypedScript(settingsParams(deployment));
 }
 
-/** The settings NFT and address the gift card's `redeem` validator reads. */
+/** The settings NFT and address the campaign policy reads. */
 export function settingsRefFor(
   deployment: SettingsDeployment,
   networkId: number,
@@ -111,17 +151,22 @@ export function settingsRefFor(
 }
 
 /**
- * `ProtocolSettings { pause_protocol }` as Plutus data: `Constr 0 [Bool]`,
- * where `False` is `Constr 0 []` and `True` is `Constr 1 []`.
+ * `ProtocolSettings { config: GoteoConfig { paused, fee_bps, treasury } }` as
+ * Plutus data: `Constr 0 [Constr 0 [Bool, Int, ByteArray]]`, where `False` is
+ * `Constr 0 []` and `True` is `Constr 1 []`.
  */
-export function protocolSettingsData(paused: boolean): Data {
-  return mConStr0([paused ? mConStr1([]) : mConStr0([])]);
+export function protocolSettingsData(config: GoteoConfig): Data {
+  assertValidConfig(config);
+  return mConStr0([
+    mConStr0([config.paused ? mConStr1([]) : mConStr0([]), config.feeBps, config.treasury]),
+  ]);
 }
 
 type PlutusJson = {
   constructor?: number | bigint;
   fields?: PlutusJson[];
   int?: number | bigint;
+  bytes?: string;
 };
 
 /**
@@ -133,12 +178,19 @@ function constrIndex(value: PlutusJson | undefined): number | null {
   return typeof index === "number" || typeof index === "bigint" ? Number(index) : null;
 }
 
-function decodePaused(value: PlutusJson | undefined): boolean {
-  const flag = constrIndex(value?.fields?.[0]);
-  if (constrIndex(value) !== 0 || (flag !== 0 && flag !== 1)) {
-    throw new Error("Settings value is not a ProtocolSettings record");
+const NOT_A_RECORD = "Settings value is not a Goteo ProtocolSettings record";
+
+/** Decode `ProtocolSettings { config }` from its Plutus JSON. */
+export function decodeConfig(value: PlutusJson | undefined): GoteoConfig {
+  if (constrIndex(value) !== 0 || value?.fields?.length !== 1) throw new Error(NOT_A_RECORD);
+  const inner = value.fields[0];
+  if (constrIndex(inner) !== 0 || inner?.fields?.length !== 3) throw new Error(NOT_A_RECORD);
+  const [pausedJson, feeJson, treasuryJson] = inner.fields;
+  const flag = constrIndex(pausedJson);
+  if ((flag !== 0 && flag !== 1) || feeJson?.int === undefined || treasuryJson?.bytes === undefined) {
+    throw new Error(NOT_A_RECORD);
   }
-  return flag === 1;
+  return { paused: flag === 1, feeBps: Number(feeJson.int), treasury: treasuryJson.bytes };
 }
 
 /** Plutus `Option`: `Constr 0 [x]` is Some(x), `Constr 1 []` is None. */
@@ -153,36 +205,48 @@ export function decodeSettings(datumCbor: string): {
 } {
   const json = deserializeDatum<PlutusJson>(datumCbor);
   const [current, next, nextApply] = json.fields ?? [];
-  const paused = decodePaused(current);
+  const config = decodeConfig(current);
   const nextValue = decodeOption(next);
   const nextApplyValue = decodeOption(nextApply);
   const pending =
     nextValue && nextApplyValue?.int !== undefined
-      ? { paused: decodePaused(nextValue), applyAfter: Number(nextApplyValue.int) }
+      ? { config: decodeConfig(nextValue), applyAfter: Number(nextApplyValue.int) }
       : null;
   return {
-    state: { paused, pending },
+    state: { config, pending },
     datum: {
-      current: protocolSettingsData(paused),
-      next: pending ? protocolSettingsData(pending.paused) : null,
+      current: protocolSettingsData(config),
+      next: pending ? protocolSettingsData(pending.config) : null,
       nextApply: pending ? pending.applyAfter : null,
     },
   };
 }
 
-/** The payment key hash behind a change address. */
-function paymentKeyHash(address: string): string {
+/** The UTxO holding the settings NFT, or undefined if it isn't on chain. */
+export async function findSettingsUtxo(
+  fetcher: IFetcher,
+  settings: SettingsRef,
+): Promise<UTxO | undefined> {
+  const utxos = await fetcher.fetchAddressUTxOs(
+    settings.address,
+    settings.policyId + settings.tokenName,
+  );
+  return utxos.find((u) => u.output.plutusData !== undefined);
+}
+
+/** The payment key hash behind an address. */
+export function paymentKeyHash(address: string): string {
   const { pubKeyHash } = deserializeAddress(address);
-  if (!pubKeyHash) throw new Error("The wallet's change address has no payment key");
+  if (!pubKeyHash) throw new Error(`Address ${address} has no payment key`);
   return pubKeyHash;
 }
 
 export type SettingsInput = {
   /**
    * Reads chain state (UTxOs, protocol parameters, cost models) and submits.
-   * Give the wallet the same provider object (see `GiftCardProvider`).
+   * Give the wallet the same provider object (see `GoteoProvider`).
    */
-  provider: GiftCardProvider;
+  provider: GoteoProvider;
   /** The wallet that pays, signs, and holds the key that may change Settings. */
   wallet: TxWallet;
   /**
@@ -196,12 +260,12 @@ export type SettingsInput = {
 /**
  * Build the transaction that launches a new Settings instance owned by the
  * wallet's key: it spends a wallet UTxO as the one-shot seed, mints the settings
- * NFT and locks it with `{ pause_protocol: paused }`. Returns the built, UNSIGNED
- * transaction (`await built.sign()` then `await built.submit()`) and the
- * deployment to persist once it is submitted.
+ * NFT and locks it with `config`. Returns the built, UNSIGNED transaction
+ * (`await built.sign()` then `await built.submit()`) and the deployment to
+ * persist once it is submitted.
  */
 export async function launchSettings(
-  input: SettingsInput & { applyDelay?: number; paused?: boolean },
+  input: SettingsInput & { config: GoteoConfig; applyDelay?: number },
 ): Promise<{ built: BuiltTx; deployment: SettingsDeployment }> {
   const builder = new TxBuilder({ network: input.network, provider: input.provider });
   const { utxos, changeAddress } = await builder.readPayer(input.wallet);
@@ -218,11 +282,7 @@ export async function launchSettings(
   const parts = launchParts({
     script: settingsScriptFor(deployment),
     seedUtxo: toMeshUtxo(seed),
-    datum: {
-      current: protocolSettingsData(input.paused ?? false),
-      next: null,
-      nextApply: null,
-    },
+    datum: { current: protocolSettingsData(input.config), next: null, nextApply: null },
     applyAuth: { kind: "key", hash: authKeyHash },
     networkId: networkConfig(input.network).networkId === 1 ? 1 : 0,
   });
@@ -250,24 +310,24 @@ export class ProtocolSettings {
     if (utxo === undefined) {
       throw new Error(
         `Settings UTxO not found at ${this.ref.address}. ` +
-          "Launch it first (`just settings-init`).",
+          "Launch it first (`just -f off-chain/Justfile settings-init`).",
       );
     }
     return { utxo, ...decodeSettings(utxo.output.plutusData!) };
   }
 
-  /** The current value and any pending proposal. */
+  /** The current configuration and any pending proposal. */
   async read(): Promise<SettingsState> {
     return (await this.fetch()).state;
   }
 
   /**
-   * Build the transaction that proposes `{ pause_protocol: paused }`, valid
-   * from `now` (default: the chain's). Returns the built, UNSIGNED transaction
-   * and the earliest time (POSIX ms) it can be applied.
+   * Build the transaction that proposes `config`, valid from `now` (default:
+   * the chain's). Returns the built, UNSIGNED transaction and the earliest time
+   * (POSIX ms) it can be applied.
    */
-  async proposePaused(
-    paused: boolean,
+  async propose(
+    config: GoteoConfig,
     now?: number,
   ): Promise<{ built: BuiltTx; applyAfter: number }> {
     const validFrom = now ?? (await chainTime(this.input.provider));
@@ -282,7 +342,7 @@ export class ProtocolSettings {
       script: settingsScriptFor(this.deployment),
       settingsUtxo: utxo,
       datum,
-      newValue: protocolSettingsData(paused),
+      newValue: protocolSettingsData(config),
       proposeAuth: { kind: "key", hash: this.deployment.authKeyHash },
     });
     const built = await this.builder.build(parts, { payer: this.input.wallet });

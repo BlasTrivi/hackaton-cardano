@@ -1,7 +1,7 @@
 {
   "name": "hackaton-cardano-off-chain",
   "version": "0.0.0",
-  "description": "Off-chain GiftCard + contracts-library Settings bindings for hackaton-cardano — importable as a library",
+  "description": "Goteo off-chain: incentive campaigns with vested rewards on contracts-library vesting + Settings — importable as a library",
   "type": "module",
   "main": "./dist/index.js",
   "module": "./dist/index.js",

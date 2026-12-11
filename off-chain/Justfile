@@ -1,5 +1,5 @@
-# Off-chain component (MeshJS + contracts-library, beta) — GiftCard gated by
-# the Settings protocol's pause flag
+# Off-chain component (MeshJS + contracts-library, beta) — Goteo incentive
+# campaigns on the library's linear vesting, governed by its Settings protocol
 # Part of hackaton-cardano
 #
 # @meshsdk/core is pinned exactly in package.json, within the Mesh 2 peer
@@ -26,35 +26,57 @@ build: _install
 test: _install
     @npm run --silent test
 
-# Status: the loaded blueprint, env readiness and the current Settings value.
+# Status: the loaded blueprint, env readiness, policy id and the Settings value.
 dev: _install
     npm run start
 
-# Launch the Settings instance (pause_protocol = false), owned by your wallet's
-# key, and save it to settings.json. Gift cards are bound to it. <delay> is the
-# minimum ms between proposing a change and applying it.
-settings-init delay="0": _install
-    npx tsx src/cli.ts settings-init {{delay}}
+# Launch the protocol Settings, owned by your wallet's key, and save it to
+# settings.json. Campaigns are bound to it. <fee_bps> is the protocol fee in
+# basis points (100 = 1%); <treasury> the payment key hash that receives it
+# ("-" = your wallet's key); <delay> the minimum ms between proposing a change
+# and applying it (a public timelock on fee changes).
+settings-init fee_bps="100" treasury="-" delay="0": _install
+    npx tsx src/cli.ts settings-init {{fee_bps}} {{treasury}} {{delay}}
 
-# Pause the protocol: propose pause_protocol = true, then apply it.
+# Change the protocol fee (propose, wait for the delay, apply).
+set-fee fee_bps: _install
+    npx tsx src/cli.ts set-fee {{fee_bps}}
+
+# Change the treasury key hash (propose, wait for the delay, apply).
+set-treasury key_hash: _install
+    npx tsx src/cli.ts set-treasury {{key_hash}}
+
+# Stop / resume the creation of new campaigns. Existing positions keep working.
 pause: _install
     npx tsx src/cli.ts pause
 
-# Unpause the protocol: propose pause_protocol = false, then apply it.
 unpause: _install
     npx tsx src/cli.ts unpause
 
-# Create a gift card: mint a token and lock <lovelace> at the script address.
+# Create a campaign from a recipients file (see recipients.example.json).
+# Vesting starts in <start_in> minutes and lasts <duration> minutes; the
+# creator may recover unclaimed rewards <recovery_after> minutes after the end.
 # Submits to the local devnet if one is running (INDEXER_URL in ../.env), else
-# to Demeter (needs DEMETER_API_KEY). Needs MNEMONIC either way — see
-# .env.example.
-create token lovelace: _install
-    npx tsx src/cli.ts create {{token}} {{lovelace}}
+# to Demeter (needs DEMETER_API_KEY). Needs MNEMONIC either way.
+create recipients start_in="1" duration="60" recovery_after="60": _install
+    npx tsx src/cli.ts create {{recipients}} {{start_in}} {{duration}} {{recovery_after}}
 
-# Redeem the gift card produced by the create transaction <txhash>. Fails while
-# the protocol is paused.
-redeem txhash: _install
-    npx tsx src/cli.ts redeem {{txhash}}
+# Positions an address can claim (default: your wallet).
+positions address="": _install
+    npx tsx src/cli.ts positions {{address}}
+
+# Live positions of the campaign created by <txhash>.
+campaign txhash: _install
+    npx tsx src/cli.ts campaign {{txhash}}
+
+# Claim what has vested in position <txhash#index> (as its beneficiary).
+claim ref: _install
+    npx tsx src/cli.ts claim {{ref}}
+
+# Recover an unclaimed position <txhash#index> after its recovery time (as
+# the campaign creator).
+recover ref: _install
+    npx tsx src/cli.ts recover {{ref}}
 
 clean:
     @rm -rf node_modules dist

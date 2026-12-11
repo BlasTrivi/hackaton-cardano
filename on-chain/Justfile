@@ -1,12 +1,12 @@
 # On-chain component (Aiken + contracts-library, beta)
 # Part of hackaton-cardano
 #
-# The Settings validator the gift card reads is not built here: it ships
-# precompiled in @contracts-library/meshjs. Deploy and update it from the
-# off-chain component (from the project root):
-#   just -f off-chain/Justfile settings-init
-#   just -f off-chain/Justfile pause
-#   just -f off-chain/Justfile unpause
+# Goteo's campaign minting policy. The contracts-library Settings and linear
+# vesting validators it works with are not built here: they ship precompiled
+# in @contracts-library/meshjs. Launch and govern Settings from the off-chain
+# component (from the project root):
+#   just -f off-chain/Justfile settings-init <fee_bps>
+#   just -f off-chain/Justfile set-fee <fee_bps> | pause | unpause
 
 build:
     @aiken build

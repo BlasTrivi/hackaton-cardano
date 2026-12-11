@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   decodeSettings,
+  type GoteoConfig,
   protocolSettingsData,
   type SettingsDeployment,
   settingsRefFor,
@@ -19,7 +20,22 @@ const DEPLOYMENT: SettingsDeployment = {
   applyDelay: 0,
 };
 
-describe("ProtocolSettings off-chain", () => {
+const TREASURY = "44444444444444444444444444444444444444444444444444444444";
+const LIVE: GoteoConfig = { paused: false, feeBps: 100, treasury: TREASURY };
+const PAUSED: GoteoConfig = { paused: true, feeBps: 250, treasury: TREASURY };
+
+function encode(current: GoteoConfig, next: GoteoConfig | null, nextApply: number | null) {
+  return serializeData(
+    settingsDatumToData({
+      current: protocolSettingsData(current),
+      next: next ? protocolSettingsData(next) : null,
+      nextApply,
+    }),
+    "Mesh",
+  );
+}
+
+describe("Goteo ProtocolSettings off-chain", () => {
   it("derives the settings NFT and address from a deployment", () => {
     const ref = settingsRefFor(DEPLOYMENT, 0);
     expect(ref.policyId).toMatch(/^[0-9a-f]{56}$/);
@@ -29,43 +45,43 @@ describe("ProtocolSettings off-chain", () => {
 
   it("binds the instance to its seed UTxO", () => {
     const other = { ...DEPLOYMENT, seedUtxo: { ...DEPLOYMENT.seedUtxo, outputIndex: 1 } };
-    expect(settingsRefFor(other, 0).policyId).not.toBe(
-      settingsRefFor(DEPLOYMENT, 0).policyId,
-    );
+    expect(settingsRefFor(other, 0).policyId).not.toBe(settingsRefFor(DEPLOYMENT, 0).policyId);
   });
 
-  it.each([true, false])("round-trips pause_protocol = %s through the datum", (paused) => {
-    const cbor = serializeData(
-      settingsDatumToData({
-        current: protocolSettingsData(paused),
-        next: protocolSettingsData(!paused),
-        nextApply: 1_700_000_000_000,
-      }),
-      "Mesh",
-    );
-    expect(decodeSettings(cbor).state).toEqual({
-      paused,
-      pending: { paused: !paused, applyAfter: 1_700_000_000_000 },
+  it.each([
+    [LIVE, PAUSED],
+    [PAUSED, LIVE],
+  ])("round-trips a config and a pending proposal through the datum", (current, next) => {
+    expect(decodeSettings(encode(current, next, 1_700_000_000_000)).state).toEqual({
+      config: current,
+      pending: { config: next, applyAfter: 1_700_000_000_000 },
     });
   });
 
   it("decodes a datum with no pending proposal", () => {
-    const cbor = serializeData(
-      settingsDatumToData({
-        current: protocolSettingsData(false),
-        next: null,
-        nextApply: null,
-      }),
-      "Mesh",
-    );
-    expect(decodeSettings(cbor).state).toEqual({ paused: false, pending: null });
+    expect(decodeSettings(encode(LIVE, null, null)).state).toEqual({ config: LIVE, pending: null });
   });
 
-  it("rejects a value that is not a ProtocolSettings record", () => {
+  it("re-encodes the datum it decoded", () => {
+    const cbor = encode(LIVE, PAUSED, 42);
+    const { datum } = decodeSettings(cbor);
+    expect(serializeData(settingsDatumToData(datum), "Mesh")).toBe(cbor);
+  });
+
+  it("rejects a value that is not a Goteo ProtocolSettings record", () => {
     const cbor = serializeData(
       settingsDatumToData({ current: mConStr0([5]), next: null, nextApply: null }),
       "Mesh",
     );
-    expect(() => decodeSettings(cbor)).toThrow(/not a ProtocolSettings record/);
+    expect(() => decodeSettings(cbor)).toThrow(/not a Goteo ProtocolSettings record/);
+  });
+
+  it.each([
+    { ...LIVE, feeBps: -1 },
+    { ...LIVE, feeBps: 10_001 },
+    { ...LIVE, feeBps: 1.5 },
+    { ...LIVE, treasury: "abc" },
+  ])("refuses an inadmissible config %o", (config) => {
+    expect(() => protocolSettingsData(config)).toThrow();
   });
 });

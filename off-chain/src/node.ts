@@ -9,7 +9,7 @@ import {
   YaciProvider,
 } from "@meshsdk/core";
 
-import { GiftCardContract } from "./contract.js";
+import { GoteoContract } from "./goteo.js";
 import { chainTime, ProtocolSettings, type SettingsDeployment } from "./settings.js";
 
 // Node-only helpers: reading configuration from the environment, persisting the
@@ -40,7 +40,7 @@ export type ProviderConfig =
   | { kind: "yaci"; url: string; adminUrl?: string }
   | { kind: "blockfrost"; url: string };
 
-export type GiftCardEnv = {
+export type GoteoEnv = {
   network: Network;
   networkId: 0 | 1;
   provider: ProviderConfig;
@@ -48,7 +48,7 @@ export type GiftCardEnv = {
 };
 
 export type EnvResult =
-  | { ok: true; env: GiftCardEnv }
+  | { ok: true; env: GoteoEnv }
   | { ok: false; missing: string[] };
 
 /**
@@ -126,7 +126,7 @@ export function createProvider(config: ProviderConfig): ChainProvider {
  * the latest block's time and slot.
  */
 export async function resolveNetwork(
-  env: GiftCardEnv,
+  env: GoteoEnv,
   provider: ChainProvider,
 ): Promise<NetworkInput> {
   if (env.provider.kind !== "yaci") return env.network;
@@ -180,7 +180,7 @@ export function saveDeployment(
  * Wire up a provider (Yaci devnet or Demeter, per the environment) and a
  * mnemonic-backed MeshWallet. The wallet is initialized and ready to use.
  */
-export async function createWalletFromEnv(env: GiftCardEnv): Promise<{
+export async function createWalletFromEnv(env: GoteoEnv): Promise<{
   wallet: MeshWallet;
   provider: ChainProvider;
 }> {
@@ -201,14 +201,14 @@ export async function createWalletFromEnv(env: GiftCardEnv): Promise<{
 
 /**
  * Wire up the provider, the wallet, the Settings instance in `deployment`, and
- * a GiftCardContract gated by it. Backend convenience; a frontend constructs
- * ProtocolSettings / GiftCardContract directly with its own wallet.
+ * a GoteoContract bound to it. Backend convenience; a frontend constructs
+ * ProtocolSettings / GoteoContract directly with its own wallet.
  */
-export async function createGiftCardContractFromEnv(options: {
-  env: GiftCardEnv;
+export async function createGoteoFromEnv(options: {
+  env: GoteoEnv;
   deployment: SettingsDeployment;
 }): Promise<{
-  contract: GiftCardContract;
+  contract: GoteoContract;
   settings: ProtocolSettings;
   wallet: MeshWallet;
   provider: ChainProvider;
@@ -218,7 +218,7 @@ export async function createGiftCardContractFromEnv(options: {
   const network = await resolveNetwork(env, provider);
 
   const settings = new ProtocolSettings({ provider, wallet, network, deployment });
-  const contract = new GiftCardContract({
+  const contract = new GoteoContract({
     provider,
     network,
     wallet,
@@ -291,9 +291,42 @@ export async function topupOnDevnet(
   address: string,
   ada: string,
 ): Promise<boolean> {
-  if (provider instanceof YaciProvider) {
-    await provider.addressTopup(address, ada);
-    return true;
+  if (!(provider instanceof YaciProvider)) return false;
+  await faucetTopup(provider, address, ada);
+  return true;
+}
+
+/**
+ * Ask a Yaci faucet for `ada` ADA, retrying: right after a devnet starts, or
+ * while its previous top-up is still pending, the faucet answers HTTP 500
+ * ("Topup failed"). Waits until the funds are visible at `address`.
+ */
+export async function faucetTopup(
+  provider: YaciProvider,
+  address: string,
+  ada: string,
+  attempts = 20,
+): Promise<void> {
+  const before = (await provider.fetchAddressUTxOs(address)).length;
+  let lastError: unknown;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      await provider.addressTopup(address, ada);
+      // Wait for the new UTxO to show up before the next top-up or build.
+      const deadline = Date.now() + 60_000;
+      while (Date.now() < deadline) {
+        if ((await provider.fetchAddressUTxOs(address)).length > before) return;
+        await wait(1000);
+      }
+      throw new Error(`top-up of ${ada} ADA to ${address} not visible after 60 s`);
+    } catch (err) {
+      lastError = err;
+      await wait(3000);
+    }
   }
-  return false;
+  throw new Error(
+    `Faucet top-up failed after ${attempts} attempts: ${
+      lastError instanceof Error ? lastError.message : JSON.stringify(lastError)
+    }`,
+  );
 }
