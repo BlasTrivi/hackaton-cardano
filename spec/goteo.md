@@ -14,7 +14,12 @@ Goteo is built on two contracts from IOG's
 | **Linear vesting** (`linear_vesting`) | Holds every reward position. Beneficiaries `Claim`, creators `Cancel` (recover) after the recovery time. |
 | **Settings** (`settings_typed`) | Holds the protocol configuration: pause flag, fee, treasury. Changes go through propose → apply with a delay. |
 
-The only new validator is the **campaign minting policy** (`validators/campaign.ak`).
+Goteo adds three validators of its own:
+
+- the **campaign minting policy** (`validators/campaign.ak`) — direct mode;
+- the **pool campaign policy** (`validators/pool_campaign.ak`) and the **pool**
+  spending validator (`validators/pool.ak`) — pool mode (Merkle self-claims),
+  described in [Pool mode](#pool-mode-merkle-self-claims).
 
 ## Actors
 
@@ -99,12 +104,95 @@ Nested in a single field because `settings_typed` only admits `Constr(0, [_])`.
   effective only via the library's propose → apply flow, after the configured
   delay, so creators can see a change coming.
 
+## Pool mode (Merkle self-claims)
+
+For campaigns of any size. The creator signs **one** transaction that locks the
+whole budget in a single **pool UTxO**; each recipient later moves their own
+allocation into their own vesting position.
+
+**Allocation list** — entries `(index, beneficiary key hash, amount)`, one reward
+asset for all, `index = 0..size-1`. Published off chain
+(`off-chain/pools/<network>/<campaign id>.json`, served by the web app).
+
+**Merkle tree** — blake2b-256, domain-separated and fixed-width:
+
+```
+leaf(i, pkh, amt) = blake2b_256(0x00 ‖ i as 4 bytes BE ‖ pkh (28 bytes) ‖ amt as 16 bytes BE)
+node(l, r)        = blake2b_256(0x01 ‖ l ‖ r)
+```
+
+A level with an odd count carries its last node up unchanged. A proof is a list
+of `Left { sibling }` / `Right { sibling }` steps from the leaf to the root.
+
+**Pool datum**
+
+```
+PoolDatum { root, size, claimed, reward_policy, reward_name,
+            start_time, end_time, recovery_time, locker }
+```
+
+`claimed` is a bitmap of `ceil(size / 8)` bytes, bit `i` (most significant bit
+first) set once allocation `i` is claimed.
+
+### Validator: pool campaign minting policy
+
+**Parameters**: `settings_policy`, `settings_token_name`, `pool_hash`.
+
+**Redeemer** `CreatePool { seed }` — all of the following must hold:
+
+1. The Settings config is read as in the direct mode and `paused == False`.
+2. `seed` is spent; exactly one token is minted, named `blake2b_256(serialise_data(seed))`, quantity 1.
+3. Exactly one output pays to `Script(pool_hash)`; it holds the campaign token,
+   no reference script, and an inline `PoolDatum` with `size > 0`, a 32-byte
+   `root`, `claimed == empty_bitmap(size)` and `start_time < end_time < recovery_time`.
+4. `budget` = what the pool output holds of the reward asset, `> 0`.
+5. Outputs to `VerificationKey(config.treasury)` hold at least
+   `floor(budget * fee_bps / 10_000)` of the reward asset.
+
+**Redeemer** `ClosePool` — burn only.
+
+### Validator: pool (spend)
+
+**Parameter**: `vesting_hash`. In every case the transaction spends exactly one
+input from the pool script (so one vesting output can never satisfy two claims).
+
+**Redeemer** `Claim { index, beneficiary, amount, proof }`:
+
+1. `0 <= index < size`, `amount > 0`, bit `index` of `claimed` is clear.
+2. `root_from(leaf(index, beneficiary, amount), proof) == root`.
+3. Exactly one output goes back to the pool's own address, with no reference
+   script and inline datum equal to the input datum with **only** bit `index`
+   set; its value equals the input value minus `amount` of the reward asset
+   (ada may only go up, to cover min-ada).
+4. Some output pays to `Script(vesting_hash)` with no reference script, at least
+   `amount` of the reward asset and the inline datum
+   `VestingDatum { beneficiary: VerificationKey(beneficiary), locker: VerificationKey(locker), vesting: [(reward asset, amount)], start_time, end_time, recovery_time }`
+   copied from the pool.
+
+Anyone may build and pay for a claim (a relayer, a frontend, a bot); the funds
+can only reach the beneficiary's own vesting position.
+
+**Redeemer** `Recover` — signed by `locker`, and the validity range is entirely
+after `recovery_time`. The off-chain code also burns the campaign token.
+
+### Pool transactions
+
+| Transaction | Inputs | Outputs | Scripts run |
+| --- | --- | --- | --- |
+| **Create pool** | creator UTxOs (one is the seed); Settings UTxO as reference | the pool (budget + token + datum); fee to the treasury | pool campaign policy (`CreatePool`) |
+| **Pool claim** | the pool | the pool, bit set, minus `amount`; a vesting position for the beneficiary | pool (`Claim`) |
+| **Pool recover** | the pool after `recovery_time` | the rest to the creator; token burned | pool (`Recover`), pool campaign policy (`ClosePool`) |
+
+Each claimed allocation then follows the direct-mode lifecycle (vesting `Claim`
+by the beneficiary, `Cancel` by the creator after `recovery_time`).
+
 ## Known limits
 
-- One creation transaction holds up to ~30 positions (transaction size).
-  Larger campaigns are split into several campaigns, or use the Merkle-claim
-  extension (roadmap): one pool UTxO with a Merkle root, users self-claim into
-  a vesting position.
+- Direct mode: one creation transaction holds up to ~30 positions
+  (transaction size). Pool mode has no such limit.
+- Pool mode: every claim spends the single pool UTxO, so claims of one pool are
+  serialised (about one per block). Batched claims are on the roadmap. One
+  reward asset per pool.
 - The campaign policy validates every vesting output of the creation
   transaction, so creation cannot be combined with claims of other positions in
   the same transaction.

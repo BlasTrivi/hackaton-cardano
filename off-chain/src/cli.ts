@@ -108,6 +108,9 @@ async function printStatus(): Promise<void> {
   console.log(`Campaign policy:  ${contract.policyId}`);
   console.log(`Vesting address:  ${contract.vestingAddress}`);
   console.log(`Settings NFT:     ${settings.ref.policyId}.${settings.ref.tokenName}`);
+  const poolScripts = GoteoPools.scripts(settings.ref, env.env.network === "mainnet" ? 1 : 0);
+  console.log(`Pool policy:      ${poolScripts.policyId}`);
+  console.log(`Pool address:     ${poolScripts.poolAddress}`);
   try {
     const state = await settings.read();
     const c = state.config;

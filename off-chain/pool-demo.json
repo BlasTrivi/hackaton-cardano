@@ -1,0 +1,6 @@
+[
+  { "address": "addr_test1qrvzxujgsrrs00ha8fwlvrz4dwrrrexc86t5ma8zauvg8yldrty0etk8zmlngev08zenlhm985262e3swk50r6f6yyesfn8wpp", "lovelace": "40000000" },
+  { "address": "addr_test1qqswjgp2ng9qz045xg800n9lgw7r0m7xypmkc7ja66zqq538sp63r4vsjymf64uykyyy7vv5ueh9mnkkgwg8zgz2rt8qwqcpdr", "lovelace": "25000000" },
+  { "address": "addr_test1qz4zhvphrqyn80ldlu9n6a8g0jvhnr8ml3jvrwggxavu29sm2qq8dze3rczaukty9xapwhfvgvsu92c79mpgd9lftj2s3t0p86", "lovelace": "20000000" },
+  { "address": "addr_test1qp5l04egnh30q8x3uqn943d7jsa5za66htsvu6e74s8dacxwnjkm0n0v900d8mu20wlrx55xn07p8pm4fj0wdvtc9kwq7pztl7", "lovelace": "15000000" }
+]

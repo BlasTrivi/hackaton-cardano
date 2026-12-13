@@ -1,0 +1,37 @@
+{
+  "campaignId": "4e42e78194e031e1dab98f2c898af1ff352962ab0a1a27a88388bb742c7c15ae",
+  "createTx": "c781d82cd69a0f17275c392b6ecd292bca29f71ebca82797ef366015c322964f",
+  "unit": "lovelace",
+  "schedule": {
+    "startTime": 1797170323000,
+    "endTime": 1797170923000,
+    "recoveryTime": 1797171523000
+  },
+  "root": "31a9a9fbc61122248967a30e760212eabae23ae6c95322d8267ff6d9ec2805e2",
+  "allocations": [
+    {
+      "index": 0,
+      "address": "addr_test1qrvzxujgsrrs00ha8fwlvrz4dwrrrexc86t5ma8zauvg8yldrty0etk8zmlngev08zenlhm985262e3swk50r6f6yyesfn8wpp",
+      "beneficiary": "d823724880c707befd3a5df60c556b8631e4d83e974df4e2ef188393",
+      "amount": "40000000"
+    },
+    {
+      "index": 1,
+      "address": "addr_test1qqswjgp2ng9qz045xg800n9lgw7r0m7xypmkc7ja66zqq538sp63r4vsjymf64uykyyy7vv5ueh9mnkkgwg8zgz2rt8qwqcpdr",
+      "beneficiary": "20e9202a9a0a013eb4320ef7ccbf43bc37efc620776c7a5dd6840052",
+      "amount": "25000000"
+    },
+    {
+      "index": 2,
+      "address": "addr_test1qz4zhvphrqyn80ldlu9n6a8g0jvhnr8ml3jvrwggxavu29sm2qq8dze3rczaukty9xapwhfvgvsu92c79mpgd9lftj2s3t0p86",
+      "beneficiary": "aa2bb037180933bfedff0b3d74e87c99798cfbfc64c1b9083759c516",
+      "amount": "20000000"
+    },
+    {
+      "index": 3,
+      "address": "addr_test1qp5l04egnh30q8x3uqn943d7jsa5za66htsvu6e74s8dacxwnjkm0n0v900d8mu20wlrx55xn07p8pm4fj0wdvtc9kwq7pztl7",
+      "beneficiary": "69f7d7289de2f01cd1e0265ac5be943b41775abae0ce6b3eac0edee0",
+      "amount": "15000000"
+    }
+  ]
+}
