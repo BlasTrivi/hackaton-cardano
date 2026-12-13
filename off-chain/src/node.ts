@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 import { config as loadDotenv } from "dotenv";
 import {
@@ -11,6 +11,7 @@ import {
 } from "@meshsdk/core";
 
 import { GoteoContract } from "./goteo.js";
+import type { PoolRecord } from "./pools.js";
 import { chainTime, ProtocolSettings, type SettingsDeployment } from "./settings.js";
 
 // Node-only helpers: reading configuration from the environment, persisting the
@@ -182,6 +183,29 @@ export function loadDeployment(path: string): SettingsDeployment | null {
 export function saveDeployment(deployment: SettingsDeployment, path: string): void {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, `${JSON.stringify(deployment, null, 2)}\n`);
+}
+
+/**
+ * Where pool allocation lists are published: `pools/<network>/<campaignId>.json`
+ * (`pools/devnet/` on a local devnet). They are public data — recipients need
+ * them to build their Merkle proofs — so committing them is fine.
+ */
+export function poolsDir(env: Pick<GoteoEnv, "network" | "provider">): string {
+  return `pools/${env.provider.kind === "yaci" ? "devnet" : env.network}`;
+}
+
+export function savePoolRecord(dir: string, record: PoolRecord): string {
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, `${record.campaignId}.json`);
+  writeFileSync(path, `${JSON.stringify(record, null, 2)}\n`);
+  return path;
+}
+
+export function loadPoolRecords(dir: string): PoolRecord[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((f) => f.endsWith(".json"))
+    .map((f) => JSON.parse(readFileSync(join(dir, f), "utf-8")) as PoolRecord);
 }
 
 /**

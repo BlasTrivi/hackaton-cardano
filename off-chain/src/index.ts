@@ -7,4 +7,6 @@
 // the Settings deployment) live behind the "hackaton-cardano-off-chain/node"
 // subpath so they never reach a browser bundle.
 export * from "./goteo.js";
+export * from "./merkle.js";
+export * from "./pools.js";
 export * from "./settings.js";

@@ -94,5 +94,25 @@ claim ref: _install
 recover ref: _install
     npx tsx src/cli.ts recover {{ref}}
 
+# --- Pools: one tx funds any number of recipients; each self-claims with a
+# Merkle proof into a vesting position. The allocation list is published to
+# pools/<network>/<campaignId>.json.
+
+# Create a pool campaign from a recipients file (one asset for everyone).
+create-pool recipients start_in="1" duration="60" recovery_after="60": _install
+    npx tsx src/cli.ts create-pool {{recipients}} {{start_in}} {{duration}} {{recovery_after}}
+
+# Live pools and how many allocations were claimed.
+pools: _install
+    npx tsx src/cli.ts pools
+
+# Claim (or relay) allocation <index> of pool <campaign_id>.
+pool-claim campaign_id index: _install
+    npx tsx src/cli.ts pool-claim {{campaign_id}} {{index}}
+
+# After the recovery time, take back what was not claimed (as the creator).
+pool-recover campaign_id: _install
+    npx tsx src/cli.ts pool-recover {{campaign_id}}
+
 clean:
     @rm -rf node_modules dist

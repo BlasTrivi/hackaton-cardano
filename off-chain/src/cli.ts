@@ -17,12 +17,16 @@ import {
   type GoteoEnv,
   loadDeployment,
   loadEnv,
+  loadPoolRecords,
+  poolsDir,
   resolveNetwork,
   saveDeployment,
+  savePoolRecord,
   topupOnDevnet,
   waitForTx,
   waitUntil,
 } from "./node.js";
+import { GoteoPools } from "./pools.js";
 import { type GoteoConfig, launchSettings, paymentKeyHash } from "./settings.js";
 
 // Runnable entry point for `just dev` / `npm start` and the Goteo commands
@@ -39,6 +43,10 @@ import { type GoteoConfig, launchSettings, paymentKeyHash } from "./settings.js"
 //   npx tsx src/cli.ts campaign <createTxHash>           # positions of a campaign
 //   npx tsx src/cli.ts claim <txHash#index>              # as the beneficiary
 //   npx tsx src/cli.ts recover <txHash#index>            # as the creator, after recovery
+//   npx tsx src/cli.ts create-pool <recipients.json> [startInMin] [durationMin] [recoveryAfterMin]
+//   npx tsx src/cli.ts pools                             # live pools + their claim progress
+//   npx tsx src/cli.ts pool-claim <campaignId> <index>   # claim (or relay) one allocation
+//   npx tsx src/cli.ts pool-recover <campaignId>         # as the creator, after recovery
 
 const MINUTE = 60_000;
 
@@ -282,6 +290,85 @@ async function send(address: string, ada: string): Promise<void> {
   console.log(`  tx: ${built.txHash}`);
 }
 
+async function poolsContext() {
+  const ctx = await connect();
+  const env = requireEnv();
+  const pools = new GoteoPools({
+    provider: ctx.provider,
+    network: await resolveNetwork(env, ctx.provider),
+    wallet: ctx.wallet,
+    settings: ctx.settings.ref,
+  });
+  return { ...ctx, env, pools, dir: poolsDir(env) };
+}
+
+async function createPool(file: string, startIn: number, duration: number, recoveryAfter: number) {
+  const { contract, pools, wallet, provider, dir } = await poolsContext();
+  const address = await wallet.getChangeAddress();
+  if (await topupOnDevnet(provider, address, "10000")) console.log("Funded the wallet from the devnet faucet.");
+  const recipients = readRecipients(file).map((r) => {
+    const entries = Object.entries(r.reward);
+    if (entries.length !== 1) throw new Error("Pools pay ONE asset: give each recipient a single amount");
+    return { address: r.address, unit: entries[0]![0], amount: entries[0]![1] };
+  });
+  const unit = recipients[0]!.unit;
+  if (recipients.some((r) => r.unit !== unit)) throw new Error("All recipients of a pool get the same asset");
+  const now = await contract.now();
+  const startTime = now + startIn * MINUTE;
+  const endTime = startTime + duration * MINUTE;
+  const created = await pools.createPool({
+    recipients,
+    unit,
+    schedule: { startTime, endTime, recoveryTime: endTime + recoveryAfter * MINUTE },
+  });
+  await created.built.sign();
+  await created.built.submit();
+  await waitForTx(provider, created.built.txHash, address);
+  const path = savePoolRecord(dir, created.record);
+  console.log(`Pool ${created.record.campaignId} created for ${created.tree.size} recipient(s).`);
+  console.log(`  budget: ${fmt({ [unit]: created.budget })}`);
+  console.log(`  fee:    ${fmt(created.fee)}`);
+  console.log(`  root:   ${created.tree.root}`);
+  console.log(`  tx:     ${created.built.txHash}`);
+  console.log(`  allocation list published to off-chain/${path}`);
+}
+
+async function listPools() {
+  const { pools, dir } = await poolsContext();
+  const records = loadPoolRecords(dir);
+  const live = await pools.pools();
+  if (live.length === 0) return console.log("No live pools.");
+  for (const p of live) {
+    const record = records.find((r) => r.campaignId === p.campaignId);
+    console.log(`${p.campaignId}`);
+    console.log(`  claimed:   ${p.claimedCount}/${p.state.size} · left ${fmt({ [p.state.unit]: p.remaining })}`);
+    console.log(`  vests:     ${new Date(p.state.startTime).toISOString()} → ${new Date(p.state.endTime).toISOString()}`);
+    console.log(`  list:      ${record ? `published (${record.allocations.length} allocations)` : "NOT FOUND locally"}`);
+  }
+}
+
+async function poolClaim(campaignId: string, index: number) {
+  const { pools, provider, wallet, dir } = await poolsContext();
+  const record = loadPoolRecords(dir).find((r) => r.campaignId === campaignId);
+  if (!record) throw new Error(`No allocation list for ${campaignId} in off-chain/${dir}`);
+  const built = await pools.claim(record, index);
+  await built.sign();
+  await built.submit();
+  await waitForTx(provider, built.txHash, await wallet.getChangeAddress());
+  console.log(`Allocation ${index} claimed into a vesting position for ${record.allocations[index]!.address}.`);
+  console.log(`  tx: ${built.txHash}`);
+}
+
+async function poolRecover(campaignId: string) {
+  const { pools, provider, wallet } = await poolsContext();
+  const built = await pools.recover(campaignId);
+  await built.sign();
+  await built.submit();
+  await waitForTx(provider, built.txHash, await wallet.getChangeAddress());
+  console.log("Recovered the unclaimed remainder; campaign token burned.");
+  console.log(`  tx: ${built.txHash}`);
+}
+
 function int(value: string | undefined, fallback: number, name: string): number {
   const n = Number(value ?? fallback);
   if (!Number.isFinite(n) || n < 0) throw new Error(`${name} must be a non-negative number`);
@@ -340,6 +427,21 @@ async function main(): Promise<void> {
       printPositions(await contract.campaignPositions(args[0]));
       break;
     }
+    case "create-pool":
+      if (!args[0]) throw new Error("usage: create-pool <recipients.json> [startInMin] [durationMin] [recoveryAfterMin]");
+      await createPool(args[0], int(args[1], 1, "startInMin"), int(args[2], 60, "durationMin"), int(args[3], 60, "recoveryAfterMin"));
+      break;
+    case "pools":
+      await listPools();
+      break;
+    case "pool-claim":
+      if (!args[0] || args[1] === undefined) throw new Error("usage: pool-claim <campaignId> <index>");
+      await poolClaim(args[0], int(args[1], 0, "index"));
+      break;
+    case "pool-recover":
+      if (!args[0]) throw new Error("usage: pool-recover <campaignId>");
+      await poolRecover(args[0]);
+      break;
     case "claim":
     case "recover":
       if (!args[0]) throw new Error(`usage: ${command} <txHash#index>`);
@@ -348,7 +450,7 @@ async function main(): Promise<void> {
     default:
       throw new Error(
         `Unknown command "${command}". Use: status | new-wallet | send | settings-init | set-fee | set-treasury | ` +
-          "pause | unpause | create | positions | campaign | claim | recover",
+          "pause | unpause | create | positions | campaign | claim | recover | create-pool | pools | pool-claim | pool-recover",
       );
   }
 }

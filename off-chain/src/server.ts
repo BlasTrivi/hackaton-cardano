@@ -6,7 +6,9 @@ import { fileURLToPath } from "node:url";
 import { config as loadDotenv } from "dotenv";
 import { addWitnesses, type NetworkInput, type PayerSnapshotInput } from "@meshsdk/core";
 
-import { type Amounts, GoteoContract, type Position, type Recipient } from "./goteo.js";
+import { type Amounts, GoteoContract, paymentCredential, type Position, type Recipient } from "./goteo.js";
+import { isClaimed } from "./merkle.js";
+import { GoteoPools, type PoolRecord } from "./pools.js";
 import {
   type ChainProvider,
   createProvider,
@@ -14,7 +16,10 @@ import {
   type GoteoEnv,
   loadDeployment,
   loadEnv,
+  loadPoolRecords,
+  poolsDir,
   resolveNetwork,
+  savePoolRecord,
 } from "./node.js";
 import { decodeSettings, findSettingsUtxo, type SettingsRef, settingsRefFor } from "./settings.js";
 
@@ -83,6 +88,16 @@ async function setup(): Promise<void> {
 
 function contractFor(c: Ctx, wallet: PayerSnapshotInput | string): GoteoContract {
   return new GoteoContract({ provider: c.provider, network: c.network, wallet, settings: c.settings });
+}
+
+function poolsFor(c: Ctx, wallet: PayerSnapshotInput | string): GoteoPools {
+  return new GoteoPools({ provider: c.provider, network: c.network, wallet, settings: c.settings });
+}
+
+function poolRecord(c: Ctx, campaignId: string): PoolRecord {
+  const record = loadPoolRecords(poolsDir(c.env)).find((r) => r.campaignId === campaignId);
+  if (!record) throw new Error(`No published allocation list for pool ${campaignId}`);
+  return record;
 }
 
 // ------------------------------------------------------------------ JSON ---
@@ -161,6 +176,8 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       networkId: c.env.networkId,
       explorer: EXPLORERS[c.env.network] ?? EXPLORERS.preprod,
       policyId: scripts.policyId,
+      poolPolicyId: GoteoPools.scripts(c.settings, c.env.networkId).policyId,
+      poolAddress: GoteoPools.scripts(c.settings, c.env.networkId).poolAddress,
       vestingAddress: scripts.vestingAddress,
       vestingHash: scripts.vestingHash,
       settings: c.settings,
@@ -183,6 +200,32 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
     const tx = url.searchParams.get("tx") ?? "";
     const positions = await contractFor(c, "").campaignPositions(tx);
     return send(res, 200, { positions: positions.map(positionJson) });
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/pools") {
+    const address = url.searchParams.get("address") ?? "";
+    const me = address ? paymentCredential(address).hash : null;
+    const records = loadPoolRecords(poolsDir(c.env));
+    const live = await poolsFor(c, address).pools();
+    const now = Date.now();
+    const pools = records
+      .map((r) => ({ r, pool: live.find((p) => p.campaignId === r.campaignId) }))
+      .filter((x) => x.pool !== undefined)
+      .map(({ r, pool }) => ({
+        campaignId: r.campaignId,
+        createTx: r.createTx,
+        unit: r.unit,
+        schedule: r.schedule,
+        size: pool!.state.size,
+        claimedCount: pool!.claimedCount,
+        remaining: pool!.remaining,
+        mine: me !== null && pool!.state.locker === me,
+        recoverable: now > pool!.state.recoveryTime,
+        allocations: r.allocations
+          .filter((a) => me !== null && a.beneficiary === me)
+          .map((a) => ({ index: a.index, amount: a.amount, claimed: isClaimed(pool!.state.claimed, a.index) })),
+      }));
+    return send(res, 200, { pools });
   }
 
   if (req.method !== "POST") return send(res, 404, { error: "Not found" });
@@ -228,6 +271,49 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
     const utxo = await contract.positionAt(txHash, index);
     if (!utxo) throw new Error("That position is gone (already claimed or recovered).");
     const built = url.pathname.endsWith("claim") ? await contract.claim(utxo) : await contract.recover(utxo);
+    return send(res, 200, { tx: built.tx, txHash: built.txHash });
+  }
+
+  if (url.pathname === "/api/build/create-pool") {
+    const b = body as WalletBody & {
+      recipients: { address: string; amount: string }[];
+      unit?: string;
+      startInMinutes: number;
+      durationMinutes: number;
+      recoveryAfterMinutes: number;
+    };
+    const unit = (b.unit ?? "lovelace").trim() || "lovelace";
+    const pools = poolsFor(c, await payerFor(c, b));
+    const now = await contractFor(c, "").now();
+    const startTime = now + Math.max(0, Number(b.startInMinutes)) * MINUTE;
+    const endTime = startTime + Math.max(1, Number(b.durationMinutes)) * MINUTE;
+    const recoveryTime = endTime + Math.max(1, Number(b.recoveryAfterMinutes)) * MINUTE;
+    const created = await pools.createPool({
+      recipients: (b.recipients ?? []).map((r) => ({ address: r.address.trim(), amount: BigInt(r.amount) })),
+      unit,
+      schedule: { startTime, endTime, recoveryTime },
+    });
+    // Publish the allocation list: recipients need it for their proofs.
+    savePoolRecord(poolsDir(c.env), created.record);
+    return send(res, 200, {
+      tx: created.built.tx,
+      txHash: created.built.txHash,
+      campaignId: created.record.campaignId,
+      fee: created.fee,
+      budget: created.budget,
+      size: created.tree.size,
+    });
+  }
+
+  if (url.pathname === "/api/build/pool-claim") {
+    const b = body as WalletBody & { campaignId: string; index: number };
+    const built = await poolsFor(c, await payerFor(c, b)).claim(poolRecord(c, b.campaignId), Number(b.index));
+    return send(res, 200, { tx: built.tx, txHash: built.txHash });
+  }
+
+  if (url.pathname === "/api/build/pool-recover") {
+    const b = body as WalletBody & { campaignId: string };
+    const built = await poolsFor(c, await payerFor(c, b)).recover(b.campaignId);
     return send(res, 200, { tx: built.tx, txHash: built.txHash });
   }
 

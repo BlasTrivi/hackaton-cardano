@@ -51,6 +51,7 @@
           <h2>My rewards</h2>
           <button class="btn btn-ghost" data-refresh>Refresh</button>
         </div>
+        <div id="pool-rewards" class="grid pool-grid"></div>
         <div id="rewards" class="grid"></div>
       </section>
 
@@ -62,7 +63,13 @@
         <form id="create-form" class="create">
           <div class="card">
             <h3>1 · Recipients</h3>
-            <p class="hint">One vesting position per recipient (up to 30 per campaign).</p>
+            <div class="modes" role="radiogroup" aria-label="Campaign mode">
+              <label class="mode"><input type="radio" name="mode" value="direct" checked />
+                <span><b>Direct</b><small>One transaction locks a vesting position for each recipient. Up to 30.</small></span></label>
+              <label class="mode"><input type="radio" name="mode" value="pool" />
+                <span><b>Pool · Merkle</b><small>One transaction funds a pool; each recipient self-claims into vesting with a Merkle proof. No limit.</small></span></label>
+            </div>
+            <p class="hint" id="mode-hint">One vesting position per recipient (up to 30 per campaign).</p>
             <div class="asset-row">
               <label>Reward asset
                 <select id="asset-kind">
@@ -125,7 +132,8 @@
           <h2>My campaigns</h2>
           <button class="btn btn-ghost" data-refresh>Refresh</button>
         </div>
-        <p class="hint">Positions you funded. After the recovery time you can take back what was not claimed.</p>
+        <p class="hint">Pools and positions you funded. After the recovery time you can take back what was not claimed.</p>
+        <div id="pool-campaigns" class="grid pool-grid"></div>
         <div id="campaigns" class="grid"></div>
       </section>
 
@@ -144,6 +152,10 @@
               position has a sane schedule, a well-formed bundle and enough funds — the checks the
               vesting contract leaves to off-chain code.</li>
             <li><b>Rewards drip.</b> Recipients claim what has vested whenever they like, with their own key.</li>
+            <li><b>Pools scale to any audience.</b> In pool mode the campaign is one UTxO holding the
+              budget and the Merkle root of the allocation list. Each recipient claims with a proof,
+              straight into their own vesting position; a bitmap on chain prevents double claims.
+              Anyone can relay a claim, and funds can only reach the beneficiary.</li>
             <li><b>Nothing gets stuck.</b> After the recovery time the creator recovers whatever was not claimed.</li>
             <li><b>Governed, with a timelock.</b> Fee, treasury and pause live in a contracts-library
               Settings UTxO: changes are proposed first and applied later.</li>

@@ -1,11 +1,12 @@
 import { existsSync } from "node:fs";
 
 import { config as loadDotenv } from "dotenv";
-import { type BuiltTx, MeshWallet, YaciProvider } from "@meshsdk/core";
+import { type BuiltTx, MeshWallet, pubKeyAddress, serializeAddressObj, YaciProvider } from "@meshsdk/core";
 import { describe, expect, it } from "vitest";
 
 import { GoteoContract, hasBundledBlueprint, treasuryAddress } from "./goteo.js";
 import { faucetTopup, resolveNetwork, waitForTx, waitUntil } from "./node.js";
+import { GoteoPools } from "./pools.js";
 import { chainTime, launchSettings, paymentKeyHash, ProtocolSettings } from "./settings.js";
 
 // End-to-end test against a real local devnet (Yaci DevKit). The full life of
@@ -200,5 +201,96 @@ async function holds(provider: YaciProvider, address: string, unit: string): Pro
     // 7. Campaign over: the creator burns the campaign token.
     await signAndSubmit(provider, await asCreator.closeCampaign(created.campaignId));
     expect(await holds(provider, creator.address, campaignUnit)).toBe(false);
+  }, 900_000);
+
+  it("runs a pool campaign: Merkle self-claims into vesting positions", async () => {
+    const provider = new YaciProvider(indexerUrl, adminUrl);
+    const creator = await newWallet(provider);
+    const alice = await newWallet(provider);
+    const treasury = await newWallet(provider);
+    for (const w of [creator, alice]) await faucetTopup(provider, w.address, "10");
+    await faucetTopup(provider, creator.address, "5000");
+    await faucetTopup(provider, alice.address, "50");
+    const bob = await newWallet(provider); // never signs: Alice relays his claim
+
+    const network = await resolveNetwork(
+      { network: "preview", networkId: 0, provider: { kind: "yaci", url: indexerUrl, adminUrl }, mnemonic: [] },
+      provider,
+    );
+    const treasuryKey = paymentKeyHash(treasury.address);
+    const launch = await launchSettings({
+      provider,
+      wallet: creator.wallet,
+      network,
+      config: { paused: false, feeBps: 100, treasury: treasuryKey },
+    });
+    await signAndSubmit(provider, launch.built);
+    const settings = new ProtocolSettings({ provider, wallet: creator.wallet, network, deployment: launch.deployment });
+
+    const asCreator = new GoteoPools({ provider, network, wallet: creator.wallet, settings: settings.ref });
+    const asAlice = new GoteoPools({ provider, network, wallet: alice.wallet, settings: settings.ref });
+    const vesting = new GoteoContract({ provider, network, wallet: alice.wallet, settings: settings.ref });
+
+    // 8 recipients (6 of them addresses nobody here controls): one tx funds them all.
+    const others = ["c1", "c2", "c3", "c4", "c5", "c6"].map((b) => ({
+      address: serializeAddressObj(pubKeyAddress(b.repeat(28)), 0),
+      amount: 50n * ADA,
+    }));
+    const recipients = [
+      { address: alice.address, amount: 400n * ADA },
+      { address: bob.address, amount: 250n * ADA },
+      ...others,
+    ];
+    const budget = 950n * ADA;
+    const now = await chainTime(provider);
+    const schedule = { startTime: now + 20_000, endTime: now + 60_000, recoveryTime: now + 80_000 };
+
+    // An underpaid pool is refused by the pool-campaign policy (fee due: 1% of 952 ADA).
+    await expect(
+      asCreator.createPool({ recipients, unit: "lovelace", schedule, feeOverride: { lovelace: 5n * ADA } }),
+    ).rejects.toThrow();
+
+    const created = await asCreator.createPool({ recipients, unit: "lovelace", schedule });
+    expect(created.budget).toBe(budget);
+    await signAndSubmit(provider, created.built);
+    const campaignId = created.record.campaignId;
+
+    let pool = await asCreator.pool(campaignId);
+    expect(pool).toBeDefined();
+    expect(pool!.state.size).toBe(8);
+    expect(pool!.claimedCount).toBe(0);
+    expect(pool!.remaining).toBe(budget);
+    expect(await lovelaceAt(provider, treasuryAddress(treasuryKey, 0))).toBe(9_520_000n);
+
+    // Alice claims her allocation (index 0) with a Merkle proof: it lands in
+    // a contracts-library vesting position on the pool's schedule.
+    await signAndSubmit(provider, await asAlice.claim(created.record, 0));
+    pool = await asCreator.pool(campaignId);
+    expect(pool!.claimedCount).toBe(1);
+    expect(pool!.remaining).toBe(budget - 400n * ADA);
+    const [alicePosition] = await vesting.positions({ beneficiary: alice.address });
+    expect(alicePosition!.total).toEqual({ lovelace: 400n * ADA });
+    expect(alicePosition!.datum.locker.hash).toBe(paymentKeyHash(creator.address));
+    expect(alicePosition!.datum.endTime).toBe(schedule.endTime);
+
+    // Claims are permissionless: Alice relays Bob's claim, the funds go to Bob's position.
+    await signAndSubmit(provider, await asAlice.claim(created.record, 1));
+    const [bobPosition] = await vesting.positions({ beneficiary: bob.address });
+    expect(bobPosition!.total).toEqual({ lovelace: 250n * ADA });
+
+    // No double claim, and a forged allocation list does not match the root.
+    await expect(asAlice.claim(created.record, 0)).rejects.toThrow(/Already claimed/);
+    const forged = {
+      ...created.record,
+      allocations: created.record.allocations.map((a) => (a.index === 2 ? { ...a, amount: "900000000" } : a)),
+    };
+    await expect(asAlice.claim(forged, 2)).rejects.toThrow(/Merkle root/);
+
+    // The creator recovers the unclaimed 300 ADA only after the recovery time,
+    // burning the campaign token.
+    await expect(asCreator.recover(campaignId)).rejects.toThrow(/Too early/);
+    await waitUntil(provider, schedule.recoveryTime + 2_000);
+    await signAndSubmit(provider, await asCreator.recover(campaignId));
+    expect(await asCreator.pool(campaignId)).toBeUndefined();
   }, 900_000);
 });

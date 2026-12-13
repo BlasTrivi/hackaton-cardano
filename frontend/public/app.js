@@ -274,11 +274,84 @@ async function loadPositions(role, target) {
   }
 }
 
+// ---------------------------------------------------------------- pools ---
+
+function fmtUnit(unit, q) {
+  return isLovelace(unit) ? fmtAda(q) : `${BigInt(q).toLocaleString("en-US")} ${shortUnit(unit)}`;
+}
+
+function poolRewardCard(pool, a) {
+  const s = pool.schedule;
+  return `<article class="card position pool-card">
+    <div class="meta"><span class="tag">Pool reward</span><span>campaign <span class="mono">${short(pool.campaignId, 5)}</span></span></div>
+    <div class="amount">${fmtUnit(pool.unit, a.amount)}</div>
+    <p class="hint">Waiting in a Merkle pool. Claim it into your own vesting position: it vests ${when(s.startTime)} → ${when(s.endTime)}.</p>
+    <button class="btn btn-primary btn-block" data-pool-claim="${pool.campaignId}:${a.index}">Claim into vesting</button>
+  </article>`;
+}
+
+function poolCampaignCard(pool) {
+  const pct = Math.round((pool.claimedCount / pool.size) * 100);
+  const action = pool.recoverable
+    ? `<button class="btn btn-block" data-pool-recover="${pool.campaignId}">Recover ${fmtUnit(pool.unit, pool.remaining)}</button>`
+    : `<button class="btn btn-block" disabled>Recoverable ${relative(pool.schedule.recoveryTime)}</button>`;
+  return `<article class="card position pool-card">
+    <div class="meta"><span class="tag">Pool · Merkle</span><span>tx ${txLink(pool.createTx)}</span></div>
+    <div class="amount">${pool.claimedCount} / ${pool.size} claimed</div>
+    <div class="bar"><span style="width:${pct}%"></span></div>
+    <div class="meta"><span>${pct}% of recipients</span><span>${when(pool.schedule.startTime)} → ${when(pool.schedule.endTime)}</span></div>
+    <dl class="figures">
+      <div><dt>Left in pool</dt><dd>${fmtUnit(pool.unit, pool.remaining)}</dd></div>
+      <div><dt>Campaign</dt><dd class="mono">${short(pool.campaignId, 5)}</dd></div>
+    </dl>
+    ${action}
+  </article>`;
+}
+
+async function loadPools() {
+  if (!state.address) {
+    $("#pool-rewards").innerHTML = "";
+    $("#pool-campaigns").innerHTML = "";
+    return;
+  }
+  try {
+    const { pools } = await api(`/api/pools?${new URLSearchParams({ address: state.address })}`);
+    $("#pool-rewards").innerHTML = pools
+      .flatMap((p) => p.allocations.filter((a) => !a.claimed).map((a) => poolRewardCard(p, a)))
+      .join("");
+    $("#pool-campaigns").innerHTML = pools.filter((p) => p.mine).map(poolCampaignCard).join("");
+  } catch (err) {
+    $("#pool-rewards").innerHTML = "";
+    toast(`Could not load pools: ${escapeHtml(err.message)}`, "error");
+  }
+}
+
 async function refresh() {
-  await Promise.all([loadPositions("beneficiary", "#rewards"), loadPositions("creator", "#campaigns")]);
+  await Promise.all([
+    loadPositions("beneficiary", "#rewards"),
+    loadPositions("creator", "#campaigns"),
+    loadPools(),
+  ]);
 }
 
 document.addEventListener("click", async (e) => {
+  const poolClaim = e.target.closest("[data-pool-claim]");
+  const poolRecover = e.target.closest("[data-pool-recover]");
+  if (poolClaim || poolRecover) {
+    const btn = poolClaim ?? poolRecover;
+    btn.disabled = true;
+    try {
+      if (poolClaim) {
+        const [campaignId, index] = poolClaim.dataset.poolClaim.split(":");
+        await signAndSubmit("/api/build/pool-claim", { campaignId, index: Number(index) }, "Pool claim");
+      } else {
+        await signAndSubmit("/api/build/pool-recover", { campaignId: poolRecover.dataset.poolRecover }, "Pool recovery");
+      }
+    } catch {
+      btn.disabled = false;
+    }
+    return;
+  }
   const claim = e.target.closest("[data-claim]");
   const recover = e.target.closest("[data-recover]");
   const btn = claim ?? recover;
@@ -326,7 +399,14 @@ function scheduleMinutes() {
   return { startInMinutes: v("start-in"), durationMinutes: v("duration"), recoveryAfterMinutes: v("recovery") };
 }
 
+function mode() {
+  return document.querySelector('input[name="mode"]:checked')?.value ?? "direct";
+}
+
 function updateSummary() {
+  $("#mode-hint").textContent = mode() === "pool"
+    ? "Any number of recipients: paste a CSV. Everyone gets the same asset; each claims their own allocation."
+    : "One vesting position per recipient (up to 30 per campaign).";
   const s = scheduleMinutes();
   const start = Date.now() + s.startInMinutes * 60_000;
   const end = start + s.durationMinutes * 60_000;
@@ -339,7 +419,10 @@ function updateSummary() {
     const recipients = readRecipients();
     const budget = recipients.reduce((sum, r) => sum + BigInt(r.amount), 0n);
     const feeBps = BigInt(state.config?.config?.feeBps ?? 0);
-    const fee = (budget * feeBps) / 10_000n;
+    // A pool also holds 2 ₳ of min-ada (returned at recovery); for ADA pools
+    // the fee is charged on everything the pool holds.
+    const poolMin = mode() === "pool" ? 2_000_000n : 0n;
+    const fee = ((budget + (token ? 0n : poolMin)) * feeBps) / 10_000n;
     // Every output needs min-ada: the treasury output carries at least 1.5 ₳
     // (2 ₳ when the fee is in tokens), so small campaigns pay that floor.
     const floor = fee > 0n ? (token ? 2_000_000n : 1_500_000n) : 0n;
@@ -349,7 +432,9 @@ function updateSummary() {
     $("#sum-fee").textContent = token
       ? `${fmt(fee)} + ${fmtAda(adaFee)} (${Number(feeBps) / 100}%)`
       : `${fmtAda(adaFee)} (${Number(feeBps) / 100}%${adaFee > fee ? ", min 1.5 ₳" : ""})`;
-    $("#sum-total").textContent = token ? `${fmt(budget + fee)} + ${fmtAda(adaFee)}` : fmtAda(budget + adaFee);
+    $("#sum-total").textContent = token
+      ? `${fmt(budget + fee)} + ${fmtAda(adaFee + poolMin)}`
+      : fmtAda(budget + adaFee + poolMin);
   } catch {
     $("#sum-total").textContent = "—";
   }
@@ -390,13 +475,15 @@ $("#create-form").onsubmit = async (e) => {
   const btn = $("#create-btn");
   btn.disabled = true;
   try {
-    const created = await signAndSubmit("/api/build/create", { recipients, unit, ...scheduleMinutes() }, "Campaign");
-    toast(`Campaign id <span class="mono">${short(created.campaignId, 10)}</span> · fee ${fmtAmounts(created.fee)}`, "ok", 20000);
+    const pool = mode() === "pool";
+    if (!pool && recipients.length > 30) throw Object.assign(new Error("Direct campaigns take up to 30 recipients: switch to Pool mode."), { shown: false });
+    const created = await signAndSubmit(pool ? "/api/build/create-pool" : "/api/build/create", { recipients, unit, ...scheduleMinutes() }, pool ? "Pool" : "Campaign");
+    toast(`${pool ? "Pool" : "Campaign"} id <span class="mono">${short(created.campaignId, 10)}</span> · fee ${fmtAmounts(created.fee)}${pool ? ` · ${created.size} recipients can now claim` : ""}`, "ok", 20000);
     $("#rows").innerHTML = "";
     addRow();
     updateSummary();
-  } catch {
-    // already reported
+  } catch (err) {
+    if (err?.shown === false) toast(escapeHtml(err.message), "error");
   } finally {
     btn.disabled = false;
   }
@@ -420,7 +507,9 @@ function renderProtocol(c) {
   const cfg = c.config;
   $("#protocol").innerHTML = `
     <dt>Network</dt><dd>${c.network}</dd>
-    <dt>Campaign policy id</dt><dd>${link(`tokenPolicy/${c.policyId}`, c.policyId)}</dd>
+    <dt>Direct campaign policy id</dt><dd>${link(`tokenPolicy/${c.policyId}`, c.policyId)}</dd>
+    <dt>Pool campaign policy id</dt><dd>${link(`tokenPolicy/${c.poolPolicyId}`, c.poolPolicyId)}</dd>
+    <dt>Pools (Merkle) script</dt><dd>${link(`address/${c.poolAddress}`, c.poolAddress)}</dd>
     <dt>Positions (vesting script)</dt><dd>${link(`address/${c.vestingAddress}`, c.vestingAddress)}</dd>
     <dt>Settings NFT</dt><dd class="mono">${c.settings.policyId}.${c.settings.tokenName}</dd>
     <dt>Settings address</dt><dd>${link(`address/${c.settings.address}`, c.settings.address)}</dd>

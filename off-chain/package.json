@@ -1,7 +1,7 @@
 {
   "name": "hackaton-cardano-off-chain",
   "version": "0.0.0",
-  "description": "Goteo off-chain: incentive campaigns with vested rewards on contracts-library vesting + Settings — importable as a library",
+  "description": "Goteo off-chain: incentive campaigns with vested rewards on contracts-library vesting + Settings \u2014 importable as a library",
   "type": "module",
   "main": "./dist/index.js",
   "module": "./dist/index.js",
@@ -36,6 +36,7 @@
   "dependencies": {
     "@contracts-library/meshjs": "0.2.0",
     "@meshsdk/core": "2.0.1",
+    "blakejs": "^1.2.1",
     "dotenv": "^16.4.0"
   },
   "devDependencies": {
