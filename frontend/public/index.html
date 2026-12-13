@@ -39,18 +39,62 @@
       <div id="banner" class="banner" hidden></div>
 
       <nav class="tabs" role="tablist">
-        <button class="tab active" data-tab="rewards" role="tab">My rewards</button>
+        <button class="tab active" data-tab="explore" role="tab">Explore</button>
+        <button class="tab" data-tab="rewards" role="tab">My rewards</button>
         <button class="tab" data-tab="create" role="tab">Create campaign</button>
         <button class="tab" data-tab="campaigns" role="tab">My campaigns</button>
         <button class="tab" data-tab="protocol" role="tab">Protocol</button>
       </nav>
 
+      <!-- Explore: everything here works without a wallet -->
+      <section class="panel" id="tab-explore">
+        <div class="explore">
+          <div class="card start">
+            <h3>Try it in 3 steps</h3>
+            <ol class="steps">
+              <li><b>Get a wallet.</b> Install <a href="https://www.lace.io" target="_blank" rel="noopener">Lace</a> (or Eternl) and switch it to the <b>Preprod</b> test network.</li>
+              <li><b>Get free test ADA</b> from the <a href="https://docs.cardano.org/cardano-testnets/tools/faucet" target="_blank" rel="noopener">Cardano testnet faucet</a> (network: Preprod).</li>
+              <li><b>Connect it here</b> and create a campaign with yourself as a recipient — then watch your reward drip and claim it.</li>
+            </ol>
+            <p class="hint">No wallet? Look around anyway: the pools, contracts and transactions on this page are live on preprod.</p>
+            <form id="lookup" class="lookup">
+              <input id="lookup-address" placeholder="addr_test1…  see the rewards of any address" autocomplete="off" spellcheck="false" />
+              <button class="btn" type="submit">View</button>
+            </form>
+          </div>
+          <div class="card modes-explained">
+            <h3>Two ways to pay your users</h3>
+            <div class="mode-box">
+              <b>Direct</b>
+              <p>One transaction locks a vesting position for each recipient (up to 30). They just claim.</p>
+            </div>
+            <div class="mode-box">
+              <b>Pool · Merkle</b>
+              <p>One transaction funds a pool for <i>any</i> number of recipients. Each one proves their allocation and the
+                validator moves it into their own vesting position. Anyone can relay a claim; funds only reach the beneficiary.</p>
+            </div>
+            <p class="hint">Both modes: validated on chain by Goteo, 1% protocol fee, unclaimed rewards return to the creator.</p>
+          </div>
+        </div>
+
+        <div class="panel-head section-head">
+          <h2>Live pools</h2>
+          <button class="btn btn-ghost" data-refresh>Refresh</button>
+        </div>
+        <div id="live-pools" class="grid"></div>
+
+        <div class="panel-head section-head"><h2>Verified on preprod</h2></div>
+        <p class="hint">Every step of both modes, run on the public test network. Click a step to see the transaction.</p>
+        <div id="proofs" class="grid proofs"></div>
+      </section>
+
       <!-- My rewards -->
-      <section class="panel" id="tab-rewards">
+      <section class="panel" id="tab-rewards" hidden>
         <div class="panel-head">
           <h2>My rewards</h2>
           <button class="btn btn-ghost" data-refresh>Refresh</button>
         </div>
+        <div class="viewing" data-viewing hidden></div>
         <div id="pool-rewards" class="grid pool-grid"></div>
         <div id="rewards" class="grid"></div>
       </section>
@@ -85,6 +129,7 @@
             <div class="row-actions">
               <button type="button" class="btn btn-ghost" id="add-row">+ Add recipient</button>
               <button type="button" class="btn btn-ghost" id="toggle-csv">Paste CSV</button>
+              <button type="button" class="btn btn-ghost" id="add-me">+ Add my address</button>
             </div>
             <div id="csv-wrap" hidden>
               <textarea id="csv" rows="5" spellcheck="false" placeholder="addr_test1…, 100&#10;addr_test1…, 50"></textarea>
@@ -132,6 +177,7 @@
           <h2>My campaigns</h2>
           <button class="btn btn-ghost" data-refresh>Refresh</button>
         </div>
+        <div class="viewing" data-viewing hidden></div>
         <p class="hint">Pools and positions you funded. After the recovery time you can take back what was not claimed.</p>
         <div id="pool-campaigns" class="grid pool-grid"></div>
         <div id="campaigns" class="grid"></div>
@@ -166,6 +212,10 @@
 
     <footer>
       Goteo · Cardano DevX Hackathon 2026 · built with cardano-init, Aiken, MeshJS and contracts-library
+      <br />
+      <a href="https://github.com/BlasTrivi/hackaton-cardano" target="_blank" rel="noopener">Source code</a> ·
+      <a href="https://github.com/BlasTrivi/hackaton-cardano/blob/main/spec/goteo.md" target="_blank" rel="noopener">Specification</a> ·
+      runs on the <b>preprod</b> test network — test ADA only
     </footer>
 
     <div id="toasts" class="toasts" aria-live="polite"></div>

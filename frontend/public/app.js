@@ -12,7 +12,14 @@ const state = {
   api: null,
   addressHex: null,
   address: null,
+  /** Read-only: an address typed in "Explore" (no wallet needed). */
+  viewAddress: null,
 };
+
+/** The address whose rewards and campaigns are shown: the wallet's, or a looked-up one. */
+function owner() {
+  return state.address ?? state.viewAddress;
+}
 
 // ------------------------------------------------------------- bech32 ----
 // Cardano addresses are bech32 (BIP-173 checksum, no length limit). CIP-30
@@ -214,6 +221,8 @@ async function connect(key) {
     localStorage.removeItem("goteo:wallet");
     location.reload();
   };
+  state.viewAddress = null;
+  if ($(".tab.active")?.dataset.tab === "explore") showTab("rewards");
   await refresh();
 }
 
@@ -258,17 +267,19 @@ function positionCard(p, role) {
 
 async function loadPositions(role, target) {
   const el = $(target);
-  if (!state.address) {
-    el.innerHTML = `<div class="empty">Connect your wallet to see ${role === "beneficiary" ? "your rewards" : "the campaigns you funded"}.</div>`;
+  if (!owner()) {
+    el.innerHTML = `<div class="empty">Connect your wallet to see ${role === "beneficiary" ? "your rewards" : "the campaigns you funded"}
+      — or look up any address in <a href="#" data-goto="explore">Explore</a>.</div>`;
     return;
   }
   el.innerHTML = `<div class="empty">Loading…</div>`;
   try {
-    const q = new URLSearchParams({ address: state.address, role: role === "beneficiary" ? "beneficiary" : "creator" });
+    const q = new URLSearchParams({ address: owner(), role: role === "beneficiary" ? "beneficiary" : "creator" });
     const { positions } = await api(`/api/positions?${q}`);
     el.innerHTML = positions.length
       ? positions.map((p) => positionCard(p, role)).join("")
-      : `<div class="empty">${role === "beneficiary" ? "No rewards for this wallet yet." : "You have not funded any campaign yet."}</div>`;
+      : `<div class="empty">${role === "beneficiary" ? "No rewards for this address yet." : "No campaigns funded by this address yet."}</div>`;
+    lockActions(el);
   } catch (err) {
     el.innerHTML = `<div class="empty">${escapeHtml(err.message)}</div>`;
   }
@@ -309,17 +320,19 @@ function poolCampaignCard(pool) {
 }
 
 async function loadPools() {
-  if (!state.address) {
+  if (!owner()) {
     $("#pool-rewards").innerHTML = "";
     $("#pool-campaigns").innerHTML = "";
     return;
   }
   try {
-    const { pools } = await api(`/api/pools?${new URLSearchParams({ address: state.address })}`);
+    const { pools } = await api(`/api/pools?${new URLSearchParams({ address: owner() })}`);
     $("#pool-rewards").innerHTML = pools
       .flatMap((p) => p.allocations.filter((a) => !a.claimed).map((a) => poolRewardCard(p, a)))
       .join("");
     $("#pool-campaigns").innerHTML = pools.filter((p) => p.mine).map(poolCampaignCard).join("");
+    lockActions($("#pool-rewards"));
+    lockActions($("#pool-campaigns"));
   } catch (err) {
     $("#pool-rewards").innerHTML = "";
     toast(`Could not load pools: ${escapeHtml(err.message)}`, "error");
@@ -327,12 +340,114 @@ async function loadPools() {
 }
 
 async function refresh() {
+  renderViewing();
   await Promise.all([
     loadPositions("beneficiary", "#rewards"),
     loadPositions("creator", "#campaigns"),
     loadPools(),
+    loadLivePools(),
   ]);
 }
+
+/** Looking at someone else's address: actions need that address's wallet. */
+function lockActions(el) {
+  if (state.api) return;
+  el.querySelectorAll("[data-claim],[data-recover],[data-pool-claim],[data-pool-recover]").forEach((b) => {
+    b.disabled = true;
+    b.title = "Connect the wallet of this address to sign";
+  });
+}
+
+function renderViewing() {
+  $$("[data-viewing]").forEach((el) => {
+    el.hidden = !(state.viewAddress && !state.address);
+    el.innerHTML = el.hidden ? "" : `Viewing <span class="mono">${short(state.viewAddress, 14)}</span> · read-only
+      <button class="btn btn-ghost btn-small" data-clear-view>Clear</button>`;
+  });
+}
+
+// -------------------------------------------------------------- explore ---
+
+function livePoolCard(pool) {
+  const pct = Math.round((pool.claimedCount / pool.size) * 100);
+  return `<article class="card position pool-card">
+    <div class="meta"><span class="tag">Pool · Merkle</span><a href="${state.config.explorer}/transaction/${pool.createTx}" target="_blank" rel="noopener">creation tx ↗</a></div>
+    <div class="amount">${pool.claimedCount} / ${pool.size} claimed</div>
+    <div class="bar"><span style="width:${pct}%"></span></div>
+    <div class="meta"><span>${pct}% of recipients</span><span>vests ${when(pool.schedule.startTime)} → ${when(pool.schedule.endTime)}</span></div>
+    <dl class="figures">
+      <div><dt>Left in pool</dt><dd>${fmtUnit(pool.unit, pool.remaining)}</dd></div>
+      <div><dt>Recovery</dt><dd>${relative(pool.schedule.recoveryTime)}</dd></div>
+    </dl>
+  </article>`;
+}
+
+async function loadLivePools() {
+  const el = $("#live-pools");
+  try {
+    const { pools } = await api("/api/pools");
+    el.innerHTML = pools.length
+      ? pools.map(livePoolCard).join("")
+      : `<div class="empty">No pool is open right now. Connect a wallet and create one in <a href="#" data-goto="create">Create campaign</a> (mode: Pool · Merkle).</div>`;
+  } catch (err) {
+    el.innerHTML = `<div class="empty">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+// Runs of both modes on preprod (see the README). Shown only on preprod.
+const PROOFS = [
+  {
+    title: "Direct campaign",
+    lead: "50 ₳ + 30 ₳ to two recipients, vesting over 10 minutes. Created and claimed from this web app with Lace.",
+    steps: [
+      ["Create: mint the campaign token, lock 2 vesting positions, pay the 1% fee — one tx", "0f28bef4fe7a674ca958dea324b19e36b5cfd6435ed3c317554d76b7d7bb6c41"],
+      ["Claim the vested share, mid-schedule", "f798dd61817773d75708371b79389e90d69eb1a370e8d85ff805061faefdaf16"],
+      ["Claim again later", "eeee3d2590667b7975869623c4b6fc1a5cffc581c3261af9769abfb4a25ff428"],
+      ["Claim the rest once fully vested", "e035f77c7819c8aa4aeb86e780dec45d2aa0bd9f558ae4cf75fece78899c2ff1"],
+      ["Creator recovers the 30 ₳ nobody claimed", "06c65c6362791049a9503324e9b1b246ed51966b1d751b702382feb2a2c1014d"],
+    ],
+  },
+  {
+    title: "Pool · Merkle campaign",
+    lead: "100 ₳ for 4 recipients in one pool UTxO. Each claim carries a Merkle proof and lands in the recipient's own vesting position.",
+    steps: [
+      ["Create the pool: budget + campaign token + Merkle root + 1% fee — one tx", "c781d82cd69a0f17275c392b6ecd292bca29f71ebca82797ef366015c322964f"],
+      ["Recipient #1 claims 25 ₳ from the command line", "33287710170d1a1ee9026cc37f67eb860144bf4e46a5a70a859b06185ef10b31"],
+      ["Recipient #0 claims 40 ₳ from this web app with Lace", "55df4005f1437a1bb1051925a5e73548760b3a9b79942828da9392e501a2fb3f"],
+      ["Creator recovers the 35 ₳ left and burns the token", "d936f7caa134f04cf0494845e5cfb6fe37b449c629d9af70f490f831b1ecf449"],
+    ],
+  },
+];
+
+function renderProofs(c) {
+  const el = $("#proofs");
+  if (c.network !== "preprod") {
+    el.innerHTML = `<div class="empty">The recorded runs are on preprod; this server runs on ${escapeHtml(c.network)}.</div>`;
+    return;
+  }
+  el.innerHTML = PROOFS.map((p) => `<article class="card proof">
+    <h3>${p.title}</h3>
+    <p class="hint">${p.lead}</p>
+    <ol>${p.steps.map(([label, hash]) => `<li><a href="${c.explorer}/transaction/${hash}" target="_blank" rel="noopener">${label}</a>
+      <span class="mono">${short(hash, 6)}</span></li>`).join("")}</ol>
+  </article>`).join("");
+}
+
+$("#lookup").onsubmit = async (e) => {
+  e.preventDefault();
+  const address = $("#lookup-address").value.trim();
+  if (!/^addr(_test)?1[02-9ac-hj-np-z]{20,}$/.test(address)) {
+    toast("That does not look like a Cardano address (addr_test1…).", "error");
+    return;
+  }
+  if (state.address) {
+    toast("Disconnect your wallet to look at another address.", "error");
+    return;
+  }
+  state.viewAddress = address;
+  showTab("rewards");
+  await refresh();
+};
 
 document.addEventListener("click", async (e) => {
   const poolClaim = e.target.closest("[data-pool-claim]");
@@ -441,6 +556,13 @@ function updateSummary() {
 }
 
 $("#add-row").onclick = () => addRow();
+$("#add-me").onclick = () => {
+  if (!state.address) return toast("Connect your wallet first.", "error");
+  const empty = $$("#rows .recipient").find((r) => !r.querySelector("input").value.trim());
+  if (empty) empty.querySelector("input").value = state.address;
+  else addRow(state.address, "");
+  updateSummary();
+};
 $("#toggle-csv").onclick = () => { $("#csv-wrap").hidden = !$("#csv-wrap").hidden; };
 $("#load-csv").onclick = () => {
   const lines = $("#csv").value.split(/\n+/).map((l) => l.trim()).filter(Boolean);
@@ -491,14 +613,26 @@ $("#create-form").onsubmit = async (e) => {
 
 // ---------------------------------------------------------------- tabs ----
 
+function showTab(name) {
+  $$(".tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === name));
+  $$(".panel").forEach((p) => { p.hidden = p.id !== `tab-${name}`; });
+  if (name === "create") updateSummary();
+}
 $$(".tab").forEach((tab) => {
-  tab.onclick = () => {
-    $$(".tab").forEach((t) => t.classList.toggle("active", t === tab));
-    $$(".panel").forEach((p) => { p.hidden = p.id !== `tab-${tab.dataset.tab}`; });
-    if (tab.dataset.tab === "create") updateSummary();
-  };
+  tab.onclick = () => showTab(tab.dataset.tab);
 });
 $$("[data-refresh]").forEach((b) => { b.onclick = refresh; });
+document.addEventListener("click", (e) => {
+  const go = e.target.closest("[data-goto]");
+  if (go) {
+    e.preventDefault();
+    showTab(go.dataset.goto);
+  }
+  if (e.target.closest("[data-clear-view]")) {
+    state.viewAddress = null;
+    refresh();
+  }
+});
 
 // ---------------------------------------------------------------- boot ----
 
@@ -542,6 +676,7 @@ async function boot() {
   $("#stat-fee").textContent = config.config ? `${config.config.feeBps / 100}%` : "—";
   $("#stat-status").textContent = config.config ? (config.config.paused ? "Paused" : "Live") : "Not found";
   renderProtocol(config);
+  renderProofs(config);
   updateSummary();
   const saved = localStorage.getItem("goteo:wallet");
   if (saved && window.cardano?.[saved]) await connect(saved).catch(() => localStorage.removeItem("goteo:wallet"));

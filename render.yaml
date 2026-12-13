@@ -1,0 +1,19 @@
+# One-click deployment of the Goteo web app (preprod) on Render.
+# Render → New → Blueprint → pick this repository, then paste a Demeter
+# (or Blockfrost) preprod key when asked. Nothing else to configure: the
+# validators come from the committed blueprint, the Settings deployment from
+# off-chain/deployments/preprod.json.
+services:
+  - type: web
+    name: goteo
+    runtime: node
+    plan: free
+    buildCommand: cd off-chain && npm ci --include=dev && npm run bundle-blueprint
+    startCommand: cd off-chain && npx tsx src/server.ts
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: CARDANO_NETWORK
+        value: preprod
+      - key: DEMETER_API_KEY
+        sync: false

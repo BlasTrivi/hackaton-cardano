@@ -171,9 +171,21 @@ Connect Lace or Eternl **on preprod**. Then:
 - **My campaigns** — follow progress and recover what was not claimed.
 - **Protocol** — policy id, addresses, fee and status.
 
+Without a wallet, the **Explore** tab still shows the live pools, the
+recorded preprod runs of both modes and lets you look up the rewards of any
+address (read-only).
+
 The page has no build step and no dependencies. It talks to the wallet
 (CIP-30) and to a small server that builds every transaction with the same
 off-chain library the tests use. The wallet signs; keys never leave it.
+
+### Hosting the web app
+
+[`render.yaml`](render.yaml) deploys it on Render's free plan: **New →
+Blueprint**, pick this repository and paste a preprod Demeter key
+(`DEMETER_API_KEY`) or set `BLOCKFROST_PROJECT_ID` instead. The validators come
+from the committed blueprint and the Settings deployment from
+`off-chain/deployments/preprod.json`, so nothing else is needed.
 
 ### Command line
 
